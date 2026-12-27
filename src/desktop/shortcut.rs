@@ -27,7 +27,7 @@ pub fn linux(exe: &Path, icon: &Path, port: u16, profile: &Path) -> Result<Strin
     let icon = icon.to_str().context("Invalid icon name")?;
     ensure!(!icon.contains(['\r', '\n']), "Invalid icon name");
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Arteliq\nComment=Панель управления проектами и агентами\nExec={exe} app --port {port} --home {home}\nIcon={icon}\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=Arteliq\nStartupNotify=false\n"
+        "[Desktop Entry]\nType=Application\nName=Arteliq\nComment=Панель управления проектами и агентами\nExec={exe} app --port {port} --home {home}\nIcon={icon}\nTerminal=false\nCategories=Development;\nStartupWMClass=Arteliq\nStartupNotify=false\n"
     ))
 }
 fn icon_win() -> Vec<u8> {
@@ -190,6 +190,12 @@ mod tests {
             entry.contains(
                 "Exec=\"/my app/100%%/arteliq\" app --port 8790 --home \"/user profile\"\n"
             )
+        );
+        let categories = entry.lines().find_map(|l| l.strip_prefix("Categories="));
+        assert_eq!(
+            categories,
+            Some("Development;"),
+            "only one main menu category"
         );
         assert!(quote("/my/\npath").is_err());
         assert_eq!(&icon_win()[22..], SMALL);
