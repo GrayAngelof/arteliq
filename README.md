@@ -69,6 +69,12 @@ irm https://raw.githubusercontent.com/MisterReds/arteliq/master/install.ps1 | ie
 launchd; в Windows — запуск при входе), `--no-start`, `--dir ПУТЬ`, `--yes`. Порт панели: переменная `ARTEL_PORT`
 (по умолчанию 8765); если порт занят другой программой, установщик и `arteliq web` говорят об этом прямо.
 
+На Linux при наличии Cargo установщик собирает Rust-версию команды `arteliq`, локальный HTTP-сервер и детектор
+циклов. Для планирования, инструментов и аудита по-прежнему нужен Python. Задайте `ARTEL_NATIVE=1` для обязательной
+сборки или `ARTEL_NATIVE=0` для установки на Python. `ARTEL_ALLOW_ROOT=keep` пропускает настройку системного
+помощника. Команда `arteliq update` собирает изменения в `native/` до переключения версии. Для возврата к
+предыдущей сборке используйте `arteliq update --rollback`. Подробности в [инструкции для Linux](native/README.md).
+
 **Переустановка одной командой**: `arteliq reinstall` (или `... | bash -s -- --reinstall`,
 `$env:ARTEL_REINSTALL=1` перед командой для Windows). Удаляются только свежеклонируемая копия `~/.artel/app` и
 окружение `~/.artel/venv` (копия с локальными правками или неотправленными коммитами переезжает в

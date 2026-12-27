@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import html
 import json
 import os
 import re
@@ -31,7 +32,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from . import guardian, netprobe, policy, prompts
+from . import adaptive, guardian, netprobe, policy, prompts
 from .agent import Outcome
 from .agent_env import agent_env, tool_inventory
 from .failures import classify, gate_failure_class
@@ -41,12 +42,11 @@ from .snapshot import Snapshot
 from .tooling import ToolContext, window_text
 from .tools import shell_env
 from .tz import fmt_ts, zone_name
-from .worktree import Isolation, IsolationError, isolation_enabled
+from .worktree import Isolation, IsolationError, StaleReview, isolation_enabled
 
 # Size bounds for context handed to the reviewer / auditor (head+tail windows keep the verifying lines)
 REVIEW_SUMMARY_CHARS = 3000
 REVIEW_EVIDENCE_CHARS = 4000
-GATE_OUTPUT_CHARS = 1500
 REVIEW_GATES_CHARS = 5000
 AUDIT_RESULT_CHARS = 1200
 # The expensive model (planner, manager, auditor) sees a brief of constant size, never raw files, logs or the whole
@@ -64,6 +64,7 @@ NETWORK_ESCALATE_S = 3600.0     # a wait this long also raises a needs-human not
 BACKOFF_BASE_S = 10
 BACKOFF_CAP_S = 600
 REFINE_EVERY_FAILURES = 3
+MAX_REVIEW_FAILURES = 3  # per task, per manager session
 MAX_AUDIT_FAILURES = 5  # consecutive goal audits without a verdict before a person is asked
 
 
@@ -73,6 +74,84 @@ START_OVER_RE = re.compile(r"start(ing)?\s+(over|from\s+scratch)|\brevert|\bdisc
 def wants_start_over(feedback: str) -> bool:
     """True when reviewer feedback asks to throw the attempt away (e.g. 'START OVER')."""
     return bool(START_OVER_RE.search(feedback or ""))
+
+
+def _check_tail(check):
+    return f"exit {check['exit']}  {check['tail'][-150:]!r}" if check else "not run"
+
+
+def _review_data(value: str) -> str:
+    """Keep data from supplying either half of a reviewer frame."""
+    return re.sub(r"<(?=\s*[a-zA-Z!?][^<>]*>)", "&lt;", prompts.neutralise(value))
+
+
+def _review_clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit >= 40:
+        return window_text(text, limit)
+    if limit < 2:
+        return "…"[:limit]
+    return "…" + text[-(limit - 1):]
+
+
+def _review_gates(gates: list) -> str:
+    # Commands and exits are mandatory. Only failures compete for diagnostic space.
+    failures = sum(g["exit"] != 0 for g in gates)
+    share = REVIEW_GATES_CHARS // max(1, failures)
+    lines = []
+    passes_omitted = 0
+    for g in gates:
+        lines.append(f"$ {_review_data(g['command'])}  -> exit {g['exit']}")
+        if g["exit"] != 0:
+            lines.append(_review_clip(_review_data(g["output"]), share))
+        elif g["output"]:
+            passes_omitted += 1
+    if failures and not share:
+        lines.append("[diagnostics omitted: too many failures]")
+    if passes_omitted:
+        lines.append(f"[passing output omitted for {passes_omitted} checks]")
+    return "\n".join(lines) or "(no automated gates)"
+
+
+def _review_dependencies(done: list) -> list[str]:
+    if not done:
+        return []
+    share = min(500, 1800 // len(done))
+    parts = ["<completed_dependencies>"]
+    for dep in done:
+        result = _review_clip(_review_data(dep["result"] or ""), share)
+        label = _review_data(dep["title"])
+        owner = _review_data(dep["assignee"] or "")
+        parts.append(f"- {label} ({owner}): {result}")
+    return [*parts, "</completed_dependencies>"]
+
+
+_ACK = re.compile(
+    r"(?:продолжено человеком|спасибо|благодарю|ок|хорошо|понял[аи]?|thanks|thank you|ok(?:ay)?)[.! ]*", re.I)
+
+
+def _feedback_slot(comment: dict) -> str:
+    author, body = comment["author"], comment["body"].strip()
+    if author == "manager" and body.startswith("Guidance:"):
+        return "guidance"
+    if author in ("manager", "reviewer", "human") and body and not _ACK.fullmatch(body):
+        return author
+    return ""
+
+
+def _review_history(comments: list) -> list[str]:
+    if not comments:
+        return []
+    latest = {slot: i for i, c in enumerate(comments) if (slot := _feedback_slot(c))}
+    keep = {len(comments) - 1, *latest.values()}
+    lines = ["<history>"]
+    if len(keep) < len(comments):
+        lines.append(f"[{len(comments) - len(keep)} comments omitted]")
+    for i in sorted(keep):
+        c = comments[i]
+        lines.append(window_text(_review_data(f"[{c['author']}] {c['body']}"), 800))
+    return [*lines, "</history>"]
 
 
 def _fmt_list(items: list) -> str:
@@ -114,6 +193,7 @@ class Manager:
         self.review_retries: dict[str, int] = {}
         self.failures_since_refine = 0
         self.run_failures = 0  # never reset; gates the final refine
+        self.resumed_plan = bool(self.root_id)  # previous workers’ failures and tool counts are not in memory
         self.tool_calls = 0    # worker tool calls over the whole run; with run_failures it defines an "easy" run
         self.snapshots: dict[str, str] = {}  # task id -> tree hash of shared/ before the pending attempt
         self.snapper = Snapshot(project.root / "snapshot.git", project.shared)
@@ -230,6 +310,14 @@ class Manager:
         return out.payload
 
     def plan(self) -> None:
+        contract = adaptive.select(self.project, self.cfg)
+        if contract:
+            self.apply_plan(adaptive.plan(self.project.goal, contract))
+            self.project.set_meta(adaptive=dict(contract, task_id=self.board.list(kind="work")[0]["id"]))
+            self.note("route", route="single", target=contract["target"])
+            return
+        if self.cfg.get("roles", {}).get("adaptive"):
+            self.note("route", route="team")
         skills = self.kernel.get("skills")
         contract = self.intake()
         spec = (f"\n<contract>\n{json.dumps(contract, ensure_ascii=False, indent=1)}\n</contract>\n"
@@ -306,11 +394,8 @@ class Manager:
             preloaded=("\nPreloaded skills:\n" + "\n".join(preloaded)) if preloaded else "")
 
     def task_card(self, task: dict, include_feedback: bool = True) -> str:
-        deps = []
-        for d in self.board.deps_of(task["id"]):
-            dt = self.board.get(d)
-            if dt and dt["status"] == "done":
-                deps.append(f"- {dt['title']} ({dt['assignee']}): {window_text(dt['result'] or '', 1500)}")
+        deps = [f"- {d['title']} ({d['assignee']}): {window_text(d['result'] or '', 1500)}"
+                for d in self._completed_deps(task["id"])]
         feedback = []
         if include_feedback:
             for c in self.board.comments(task["id"])[-12:]:
@@ -476,6 +561,43 @@ class Manager:
             return "missing_tool"
         return ""
 
+    def _direct_contract(self, task):
+        contract = self.project.meta.get("adaptive")
+        if contract and task["id"] == contract["task_id"]:
+            return contract
+        return None
+
+    def _escalate_direct(self, reason):
+        if not self.project.meta.get("adaptive_escalated"):
+            self.project.set_meta(adaptive_escalated=True)
+            self.note("route", route="independent", reason=reason)
+
+    def _direct_review(self, task, gates, wt):
+        contract = self._direct_contract(task)
+        if not contract:
+            return None
+        if [g["command"] for g in gates] != [contract["check"]]:
+            gates.append({"command": contract["check"], "exit": -1, "output": "Required check changed or missing"})
+        if not self._can_verify(task, gates, wt, contract):
+            self._escalate_direct("independent review and audit required")
+            return None
+        self.note("verified_edit", task_id=task["id"])
+        return Outcome(status="terminal", terminal=("review_verdict", {
+            "passed": True, "feedback": "Exact document replacement verified by manager and command."}))
+
+    def _can_verify(self, task, gates, wt, contract):
+        meta = self.project.meta
+        if wt or meta.get("workdir") or meta.get("adaptive_escalated") or self.run_failures:
+            return False
+        if not self._clean_edit(task):
+            return False
+        return all(g["exit"] == 0 for g in gates) and adaptive.exact_document(self.project.shared, contract)
+
+    def _clean_edit(self, task):
+        if task["attempts"] or self.risk.get(task["id"]) == "high" or not self.cfg["roles"].get("skip_on_easy"):
+            return False
+        return self.tool_calls <= int(self.cfg["roles"].get("easy_max_tool_calls", 15))
+
     def job_review(self, task: dict) -> tuple[list, Outcome]:
         wt, changed = None, ""
         if self.iso is not None:
@@ -490,10 +612,29 @@ class Manager:
                                    terminal=("merge_conflict", {"conflicts": conflicts}))
             wt = self.iso.path(task["id"])
             files = self.iso.changed_files(task["id"])
-            changed = f"<changed_files vs shared>\n{_fmt_list(files[:200])}\n</changed_files>\n\n"
+            listing = _review_data(_fmt_list(files[:200]))
+            if len(files) > 200:
+                listing += f"\n[{len(files) - 200} more files omitted]"
+            changed = f"<changed_files vs shared>\n{listing}\n</changed_files>\n\n"
+        revision = self.iso.revision(task["id"]) if self.iso is not None else ""
         gates = self.run_gates(task, cwd=wt)
-        down = (netprobe.loopback_proxy_down(self._gate_env(wt or self.project.shared))
-                if any(g["exit"] != 0 for g in gates) else "")
+        verified = self._direct_review(task, gates, wt)
+        if verified:
+            return gates, verified
+        hold = self._hold_proxy(task, gates, wt)
+        if hold:
+            return [], hold
+        gates, out = self._independent_review(task, gates, wt, changed)
+        out.review_revision = revision
+        return gates, out
+
+    def _proxy_failure(self, gates, wt):
+        if any(g["exit"] != 0 for g in gates):
+            return netprobe.loopback_proxy_down(self._gate_env(wt or self.project.shared))
+        return ""
+
+    def _hold_proxy(self, task, gates, wt):
+        down = self._proxy_failure(gates, wt)
         if down:
             # a failing check next to a dead loopback proxy is not judged at first: hold it, wait until the proxy
             # itself answers, re-run; a proxy that stays dead (3 holds or 30 min) is told to the owner and judged
@@ -501,8 +642,8 @@ class Manager:
             h = self.proxy_holds.setdefault(task["id"], {"n": 0, "since": now})
             if h["n"] < PROXY_HOLDS_MAX and now - h["since"] < PROXY_HOLD_S:
                 h["n"] += 1
-                return [], Outcome(status="error", error=PROXY_HOLD + down)
-            gates = [{**g, "output": g["output"] + "\nпрокси недоступен: " + down} if g["exit"] != 0 else g for g in gates]
+                return Outcome(status="error", error=PROXY_HOLD + down)
+            gates[:] = [{**g, "output": g["output"] + "\nпрокси недоступен: " + down} if g["exit"] != 0 else g for g in gates]
             if not self.project.meta.get("proxy_down"):
                 self.project.set_meta(proxy_down={"since": now, "reason": down[:300]})
                 self.note("proxy_unavailable", task_id=task["id"], holds=h["n"], reason=down[:300])
@@ -510,14 +651,46 @@ class Manager:
             self.proxy_holds.pop(task["id"], None)
             if self.project.meta.get("proxy_down"):
                 self.project.set_meta(proxy_down=None)
+        return None
+
+    def _completed_deps(self, tid):
+        deps = (self.board.get(d) for d in self.board.deps_of(tid))
+        return [d for d in deps if d and d["status"] == "done"]
+
+    def _review_brief(self, task, gates, changed):
+        """Bound verbose context separately so it cannot crowd out the review contract."""
+        n = _review_data
+        tid = task["id"]
+        parts = [
+            f'<task id="{html.escape(tid)}">',
+            f"<title>{n(task['title'])}</title>",
+            f"<body>\n{window_text(n(task['body']), 3000)}\n</body>",
+            f"<acceptance_criteria>\n{n(_fmt_list(task['criteria']))}\n</acceptance_criteria>",
+        ]
+        parts.extend(_review_dependencies(self._completed_deps(tid)))
+        parts.extend(_review_history(self.board.comments(tid)))
+
+        ran = {g["command"] for g in gates}
+        missing = [cmd for cmd in task["checks"] if cmd not in ran]
+        if missing:
+            parts.append(f'<checks run_in="shared/">\n{n(_fmt_list(missing))}\n</checks>')
+        assignee = html.escape(str(task["assignee"]))
+        parts.extend([
+            "</task>",
+            f"<goal>\n{window_text(n(self.project.goal), 1000)}\n</goal>",
+            f'<submission by="{assignee}">',
+            f"<summary>\n{window_text(n(task['result'] or ''), REVIEW_SUMMARY_CHARS)}\n</summary>",
+            f"<evidence>\n{window_text(n(task['evidence'] or ''), REVIEW_EVIDENCE_CHARS)}\n</evidence>",
+            "</submission>",
+            f"{changed}{self._rewritten_brief(tid)}<gate_results>\n{_review_gates(gates)}\n</gate_results>",
+            "\nReview it now.",
+        ])
+        return "\n".join(parts)
+
+    def _independent_review(self, task, gates, wt, changed):
         if gate_failure_class(gates) == "environment":  # the gates cannot judge the work: no reviewer tokens spent
             return gates, Outcome(status="environment")
-        gate_text = prompts.neutralise(window_text("\n".join(
-            f"$ {g['command']}  -> exit {g['exit']}\n{window_text(g['output'], GATE_OUTPUT_CHARS)}"
-            for g in gates) or "(no automated gates)", REVIEW_GATES_CHARS))
-        user = (f"{self.task_card(task)}\n\n<submission by=\"{task['assignee']}\">\n<summary>\n{prompts.neutralise(window_text(task['result'] or '', REVIEW_SUMMARY_CHARS))}\n"
-                f"</summary>\n<evidence>\n{prompts.neutralise(window_text(task['evidence'] or '', REVIEW_EVIDENCE_CHARS))}\n</evidence>\n</submission>\n\n"
-                f"{changed}{self._rewritten_brief(task['id'])}<gate_results>\n{gate_text}\n</gate_results>\n\nReview it now.")
+        user = self._review_brief(task, gates, changed)
         ctx = ToolContext(self.kernel, self.project, role="reviewer", workspace=wt or self.project.shared, task=task,
                           deliverables=wt)
         out = run_agent(self.kernel, self.project, role="reviewer", system=self._with_instructions(prompts.REVIEWER, "reviewer"), first_user=user, ctx=ctx,
@@ -764,6 +937,28 @@ class Manager:
             return
         self._retry_later(task, reason)
 
+    @staticmethod
+    def _valid_review(out: Outcome) -> bool:
+        return (out.status == "terminal" and out.name == "review_verdict"
+                and isinstance(out.payload, dict) and isinstance(out.payload.get("passed"), bool)
+                and isinstance(out.payload.get("feedback"), str))
+
+    def _missing_review(self, task_id: str, out: Outcome) -> None:
+        """Keep the submission in review. Only a fresh manager session retries a paused review."""
+        if out.status in ("stopped", "budget"):
+            return
+        if out.status == "error" and classify(out.error) == "network":
+            self._enter_network_wait(out.error, "proxy" if out.error.startswith(PROXY_HOLD) else "provider")
+            return
+        n = self.review_retries.get(task_id, 0) + 1
+        self.review_retries[task_id] = n
+        if n < MAX_REVIEW_FAILURES:
+            self.note("review_retry", task_id=task_id, reason=out.status, failures=n)
+            return
+        self.note("review_paused", task_id=task_id, reason=out.status, failures=n)
+        self.board.comment(task_id, "manager", f"После {n} попыток нет актуального вердикта ревьюера. "
+                           "Работа сохранена. Проверьте доступность ревьюера и возобновите проект.")
+
     def on_review(self, task_id: str, result: tuple[list, Outcome]) -> None:
         gates, out = result
         task = self.board.get(task_id)
@@ -771,78 +966,100 @@ class Manager:
             self.review_retries.pop(task_id, None)
             self._merge_conflict(task, out.payload.get("conflicts") or [], out.error, stage="before review")
             return
-        gates_ok = all(g["exit"] == 0 for g in gates)
         if gate_failure_class(gates) == "environment":
             self.review_retries.pop(task_id, None)
             self.snapshots.pop(task_id, None)
             self._environment_failure(task, gates)
             return
-        if out.name != "review_verdict":
-            if out.status == "error" and classify(out.error) == "network":
-                self._enter_network_wait(out.error, "proxy" if out.error.startswith(PROXY_HOLD) else "provider")
-                return  # still in review; schedule() re-submits it once the network is back
-            n = self.review_retries.get(task_id, 0) + 1
-            self.review_retries[task_id] = n
-            if out.status in ("stopped", "budget"):
-                return
-            if n < 3:
-                self.note("review_retry", task_id=task_id, reason=out.status)
-                return  # still in review; schedule() re-submits it
-            passed, feedback = gates_ok and bool(gates), "reviewer produced no verdict; decided by gates only"
-        else:
-            passed = bool(out.payload["passed"]) and gates_ok
-            feedback = out.payload["feedback"]
-            if out.payload["passed"] and self._needs_checks_confirmation(task_id) and not out.payload.get("checks_cover_criteria"):
-                passed, feedback = False, ("The rewritten checks were not confirmed to cover the criteria "
-                                           "(checks_cover_criteria): " + feedback)
-            if out.payload["passed"] and not gates_ok:
-                feedback = "Automated gates failed:\n" + "\n".join(
-                    f"$ {g['command']} -> exit {g['exit']}\n{window_text(g['output'], 800)}" for g in gates if g["exit"] != 0)
+        if not self._valid_review(out):
+            self._missing_review(task_id, out)
+            return
+        passed, feedback = self._review_decision(task_id, gates, out.payload)
+        if passed and not self._merge_reviewed(task, feedback, out.review_revision):
+            return
         self.review_retries.pop(task_id, None)
         snapshot = self.snapshots.pop(task_id, None)
         self.project.log.append("review/verdict", task_id=task_id, passed=passed, feedback=feedback,
+                                revision=out.review_revision,
                                 gates=[{"command": g["command"], "exit": g["exit"]} for g in gates])
-        if passed and self.iso is not None:
-            try:
-                merged, conflicts = self.iso.accept(task_id)
-                error = ""
-            except IsolationError as exc:
-                merged, conflicts, error = False, [], str(exc)
-            if not merged:  # never overwrite: the worker resolves on the updated base and the task is re-reviewed
-                self.board.comment(task_id, "reviewer", f"ACCEPTED (not merged yet): {feedback}")
-                self._merge_conflict(task, conflicts, error, stage="on acceptance")
-                return
-            self.note("merged", task_id=task_id)
         if passed:
-            self.board.comment(task_id, "reviewer", f"ACCEPTED: {feedback}")
-            self.board.update(task_id, status="done", no_progress=0, actor="reviewer")
-            self.kernel.emit("task_done", project=self.project, task=self.board.get(task_id), feedback=feedback)
-            digest = self.digests.pop(task_id, None)
-            threshold = int(self.cfg["skills"]["review_after_tool_calls"])
-            troubled = task["attempts"] > 0 or (digest is not None and any(" -> ERROR " in d for d in digest.digest))
-            if digest is not None and digest.tool_calls >= threshold and (troubled or digest.tool_calls >= 2 * threshold):
-                self._bg(self.job_skill_review, self.board.get(task_id), digest)
+            self._accept_submission(task, feedback)
         else:
-            self.board.comment(task_id, "reviewer", f"REJECTED: {feedback}")
-            if self.iso is not None and wants_start_over(feedback):
-                try:
-                    if self.iso.discard(task_id):
-                        self.board.comment(task_id, "manager", "manager: discarded the attempt; the task worktree "
-                                                               "is reset to the current shared deliverables")
-                        self.note("worktree_discard", task_id=task_id)
-                except IsolationError as exc:
-                    self.note("worktree_error", task_id=task_id, error=str(exc))
-            elif snapshot and wants_start_over(feedback) and self.snapper.restore(snapshot):
-                self.board.comment(task_id, "manager", "manager: restored deliverables to pre-attempt snapshot")
-                self.note("snapshot_restore", task_id=task_id, tree=snapshot)
-            attempts = task["attempts"] + 1
-            self.failures_since_refine += 1
-            self.run_failures += 1
-            if attempts >= int(self.b["max_attempts"]):
-                self.board.update(task_id, status="blocked", attempts=attempts, actor="reviewer")
-                self.board.comment(task_id, "manager", f"Circuit breaker after {attempts} rejected attempts. Replanning.")
-            else:
-                self.board.update(task_id, status="ready", attempts=attempts, actor="reviewer")
+            self._reject_submission(task, feedback, snapshot)
+
+    def _review_decision(self, task_id, gates, verdict):
+        feedback = verdict["feedback"]
+        if not verdict["passed"]:
+            return False, feedback
+        if any(g["exit"] != 0 for g in gates):
+            return False, "Automated gates failed:\n" + "\n".join(
+                f"$ {g['command']} -> exit {g['exit']}\n{window_text(g['output'], 800)}" for g in gates if g["exit"] != 0)
+        if self._needs_checks_confirmation(task_id) and verdict.get("checks_cover_criteria") is not True:
+            return False, ("The rewritten checks were not confirmed to cover the criteria "
+                           "(checks_cover_criteria): " + feedback)
+        return True, feedback
+
+    def _merge_reviewed(self, task, feedback, revision):
+        if self.iso is None:
+            return True
+        task_id = task["id"]
+        try:
+            merged, conflicts = self.iso.accept(task_id, reviewed=revision or "")
+            error = ""
+        except StaleReview:
+            self.note("review_stale", task_id=task_id, revision=revision)
+            self._missing_review(task_id, Outcome(status="stale"))
+            return False
+        except IsolationError as exc:
+            merged, conflicts, error = False, [], str(exc)
+        if not merged:
+            self.review_retries.pop(task_id, None)
+            self.board.comment(task_id, "reviewer", f"ACCEPTED (not merged yet): {feedback}")
+            self._merge_conflict(task, conflicts, error, stage="on acceptance")
+            return False
+        self.note("merged", task_id=task_id, revision=revision)
+        return True
+
+    def _accept_submission(self, task, feedback):
+        task_id = task["id"]
+        self.board.comment(task_id, "reviewer", f"ACCEPTED: {feedback}")
+        self.board.update(task_id, status="done", no_progress=0, actor="reviewer")
+        self.kernel.emit("task_done", project=self.project, task=self.board.get(task_id), feedback=feedback)
+        self._consider_skill_review(task)
+
+    def _consider_skill_review(self, task):
+        digest = self.digests.pop(task["id"], None)
+        threshold = int(self.cfg["skills"]["review_after_tool_calls"])
+        troubled = task["attempts"] > 0 or (digest is not None and any(" -> ERROR " in d for d in digest.digest))
+        if digest is not None and digest.tool_calls >= threshold and (troubled or digest.tool_calls >= 2 * threshold):
+            self._bg(self.job_skill_review, self.board.get(task["id"]), digest)
+
+    def _reset_submission(self, task_id, snapshot):
+        if self.iso is not None:
+            try:
+                if self.iso.discard(task_id):
+                    self.board.comment(task_id, "manager", "manager: discarded the attempt; the task worktree "
+                                                           "is reset to the current shared deliverables")
+                    self.note("worktree_discard", task_id=task_id)
+            except IsolationError as exc:
+                self.note("worktree_error", task_id=task_id, error=str(exc))
+        elif snapshot and self.snapper.restore(snapshot):
+            self.board.comment(task_id, "manager", "manager: restored deliverables to pre-attempt snapshot")
+            self.note("snapshot_restore", task_id=task_id, tree=snapshot)
+
+    def _reject_submission(self, task, feedback, snapshot):
+        task_id = task["id"]
+        self.board.comment(task_id, "reviewer", f"REJECTED: {feedback}")
+        if wants_start_over(feedback):
+            self._reset_submission(task_id, snapshot)
+        attempts = task["attempts"] + 1
+        self.failures_since_refine += 1
+        self.run_failures += 1
+        if attempts >= int(self.b["max_attempts"]):
+            self.board.update(task_id, status="blocked", attempts=attempts, actor="reviewer")
+            self.board.comment(task_id, "manager", f"Circuit breaker after {attempts} rejected attempts. Replanning.")
+        else:
+            self.board.update(task_id, status="ready", attempts=attempts, actor="reviewer")
 
     def _environment_failure(self, task: dict, gates: list) -> None:
         """The gates failed because of this machine (missing tool, sandbox, proxy), not because of the work: the
@@ -1075,13 +1292,12 @@ class Manager:
             return ""
         last = ev[-1]
         shown = "\n".join(
-            f"$ {e['command']}\n  baseline: " + (f"exit {e['baseline']['exit']}  {e['baseline']['tail'][-150:]!r}" if e["baseline"] else "not run")
-            + "\n  result: " + (f"exit {e['result']['exit']}  {e['result']['tail'][-150:]!r}" if e["result"] else "not run")
+            f"$ {e['command']}\n  baseline: {_check_tail(e['baseline'])}\n  result: {_check_tail(e['result'])}"
             for e in last.get("evidence") or [])
-        why = prompts.neutralise("\n".join(f"- {r}" for r in self.board.get(task_id)["checks_confirm"]))
+        why = _review_data("\n".join(f"- {r}" for r in self.board.get(task_id)["checks_confirm"]))
         ask = (f"These need your explicit confirmation:\n{why}\nPass only if the new checks verify the criteria, "
                "and then set checks_cover_criteria=true in review_verdict; otherwise the review fails.\n" if why else "")
-        n = prompts.neutralise
+        n = _review_data
         return (f"<checks_rewritten>\n<old>\n{n(_fmt_list(ev[0]['old']))}\n</old>\n<new>\n{n(_fmt_list(last['new']))}\n</new>\n"
                 f"<vetting>\n{n(shown)}\n</vetting>\n"
                 "These checks were rewritten after an environment failure. Confirm that the new checks verify the "
@@ -1124,9 +1340,16 @@ class Manager:
         Deterministic (counts only). Any failure, retry, rejection, tool error, second attempt, more tasks or more
         tool calls than the `roles` limits keeps the full audit, so hard goals are always audited.
         """
-        roles = self.cfg.get("roles") or {}
-        if not roles.get("skip_on_easy") or self.run_failures or self.project.meta.get("audit_rounds", 0):
+        if self.project.meta.get("adaptive_escalated"):
             return False
+        roles = self.cfg.get("roles") or {}
+        if self.resumed_plan or not roles.get("skip_on_easy"):
+            return False
+        if self.run_failures or self.project.meta.get("audit_rounds", 0):
+            return False
+        return self._small_clean_board(roles)
+
+    def _small_clean_board(self, roles):
         tasks = [t for t in self.board.list() if t["kind"] != "goal"]
         return (0 < len(tasks) <= int(roles.get("easy_max_tasks", 2)) and self.tool_calls <= int(roles.get("easy_max_tool_calls", 15))
                 and all(t["status"] == "done" and t["attempts"] == 0 for t in tasks))
@@ -1159,6 +1382,8 @@ class Manager:
     # --- loop -----------------------------------------------------------
     def recover(self) -> None:
         """Reset orphans after a crash/restart: running tasks have no live worker in this process."""
+        if self.root_id and self.project.meta.get("adaptive"):
+            self._escalate_direct("resumed project")
         for t in self.board.list(status=["running"]):
             if t["kind"] == "goal":
                 continue
@@ -1180,6 +1405,8 @@ class Manager:
                 self.note("job_crashed", job=key, error=repr(exc))
                 if kind == "work":
                     self._retry_later(self.board.get(tid), f"crash: {exc!r}")
+                elif kind == "review":
+                    self._missing_review(tid, Outcome(status="error", error=str(exc)))
                 continue
             self.note("job_finished", job=key)
             {"work": self.on_work, "review": self.on_review, "replan": self.on_replan}.get(
@@ -1189,26 +1416,44 @@ class Manager:
         now = time.time()
         if self._network_tick():
             return
-        busy_workers = {self.board.get(k.partition(":")[2])["assignee"] for k in self.jobs if k.startswith("work:")}
-        n_work = sum(1 for k in self.jobs if k.startswith("work:"))
+        self._schedule_workers(now)
+        self._schedule_reviews_and_replans()
+        if not self.jobs and self.root_id and self.board.get(self.root_id)["status"] != "done":
+            self._schedule_audit(now)
+        if (self.failures_since_refine >= REFINE_EVERY_FAILURES and now - self.last_refine > 300):
+            self.failures_since_refine = 0
+            self.last_refine = now
+            self._bg(self.job_refine)
+
+    def _task_assignee(self, tid):
+        return self.board.get(tid)["assignee"]
+
+    def _schedule_workers(self, now):
+        active = [key.partition(":")[2] for key in self.jobs if key.startswith("work:")]
+        busy_workers = set(map(self._task_assignee, active))
+        n_work = len(active)
         for t in self.board.list(status=["ready"]):
             if n_work >= int(self.b["max_parallel"]):
                 break
-            if t["backoff_until"] > now or t["assignee"] in busy_workers or f"work:{t['id']}" in self.jobs:
+            if t["backoff_until"] > now or t["assignee"] in busy_workers or t["id"] in active:
                 continue
             if self.board.claim(t["id"], t["assignee"]):
                 self._submit(f"work:{t['id']}", self.job_work, self.board.get(t["id"]))
                 busy_workers.add(t["assignee"])
                 n_work += 1
+
+    def _schedule_reviews_and_replans(self):
         for t in self.board.list(status=["review"]):
-            if f"review:{t['id']}" not in self.jobs:
+            if self.review_retries.get(t["id"], 0) < MAX_REVIEW_FAILURES and f"review:{t['id']}" not in self.jobs:
                 self._submit(f"review:{t['id']}", self.job_review, t)
         for t in self.board.list(status=["blocked"]):
             if not t["needs_human"] and f"replan:{t['id']}" not in self.jobs:
                 self._submit(f"replan:{t['id']}", self.job_replan, t)
+
+    def _schedule_audit(self, now):
         open_work = [t for t in self.board.list(status=["todo", "ready", "running", "review", "blocked"])
                      if t["kind"] != "goal"]
-        if not open_work and not self.jobs and self.root_id and self.board.get(self.root_id)["status"] != "done":
+        if not open_work:
             if self.is_easy_run():
                 self.project.log.append("audit/skipped", reason="easy run: small, clean, accepted first time",
                                         tool_calls=self.tool_calls)
@@ -1216,10 +1461,6 @@ class Manager:
                                   actor="manager")
             elif now >= self.audit_backoff_until and not self.audit_blocked:
                 self._submit("audit", self.job_audit)
-        if (self.failures_since_refine >= REFINE_EVERY_FAILURES and now - self.last_refine > 300):
-            self.failures_since_refine = 0
-            self.last_refine = now
-            self._bg(self.job_refine)
 
     def waiting_on_humans(self) -> bool:
         if self.jobs:
@@ -1233,59 +1474,69 @@ class Manager:
             return False
         return any(t["needs_human"] for t in open_work)
 
-    @_owning_the_run
-    def run(self) -> str:
-        budget = self.kernel.get("budget")
-        skills = self.kernel.get("skills")
-        sk = self.cfg["skills"]
-        curated = skills.curate(sk["stale_after_days"], sk["archive_after_days"])
-        if curated:
-            self.project.log.append("skills/curated", actions=curated)
-        self.recover()
-        for plugin, error in self.kernel.failed.items():  # a plugin that failed to load is shown, never fatal
-            self.project.log.append("plugin/failed", plugin=plugin, error=error)
-        self.kernel.emit("project_start", project=self.project, resumed=bool(self.root_id))
-        if not self.root_id:
-            attempt = 0
-            while attempt < 4:  # a provider limit during planning moves planning to the next executor
-                attempt += 1
-                try:
-                    self.plan()
-                    exc = None
-                    break
-                except Exception as e:
-                    exc = e
-                    if classify(str(e)) == "network":  # wait for the network, then plan again; not an attempt
-                        self._enter_network_wait(str(e))
-                        while self._network_tick() and not self.stop.is_set():
-                            self.stop.wait(min(TICK_S, max(0.01, self.net_wait["next"] - time.time())))
-                        attempt -= 1
-                        if self.stop.is_set():
-                            break
-                        continue
-                    from . import limits
-                    from .runtimes import runtime_for
+    def _switch_planner(self, error):
+        from . import limits
+        from .runtimes import runtime_for
 
-                    alt = runtime_for(self.cfg, "planner")
-                    out = limits.load()
-                    if classify(str(e)) != "limit" or not out or alt == "none" or alt.split(":")[0] in out:
+        alt = runtime_for(self.cfg, "planner")
+        out = limits.load()
+        if classify(str(error)) != "limit" or not out or alt == "none" or alt.split(":")[0] in out:
+            return False
+        self.note("provider_switch", to=alt, reason=str(error)[:300])
+        return True
+
+    def _start_plan(self):
+        attempt = 0
+        while attempt < 4:  # a provider limit during planning moves planning to the next executor
+            attempt += 1
+            try:
+                self.plan()
+                exc = None
+                break
+            except Exception as e:
+                exc = e
+                if classify(str(e)) == "network":  # wait for the network, then plan again; not an attempt
+                    self._enter_network_wait(str(e))
+                    while self._network_tick() and not self.stop.is_set():
+                        self.stop.wait(min(TICK_S, max(0.01, self.net_wait["next"] - time.time())))
+                    attempt -= 1
+                    if self.stop.is_set():
                         break
-                    self.note("provider_switch", to=alt, reason=str(e)[:300])
-            if exc is not None and self.stop.is_set():  # the owner stopped it while planning waited: not a failure
-                self.project.set_meta(status="stopped", network_wait=None)
-                self.project.log.append("project/status", status="stopped")
-                self.kernel.emit("project_end", project=self.project, status="stopped", usage=self.project.meta["usage"])
-                return "stopped"
-            if exc is not None:  # a project that cannot start must say why, not crash
-                reason = str(exc)
-                kind = classify(reason)
-                status = "waiting_human" if kind in ("setup", "limit") else "error"
-                self.project.set_meta(status=status, blocked_reason=reason[:1000])
-                self.note("escalated", rationale=f"planning: {reason[:500]}")
-                self.ask_doctor(None, f"Проект не смог начаться (планирование): {reason}")
-                self.project.log.append("project/status", status=status)
-                self.kernel.emit("project_end", project=self.project, status=status, usage=self.project.meta["usage"])
-                return status
+                    continue
+                if not self._switch_planner(e):
+                    break
+        return exc
+
+    def _planning_failure(self, exc, budget):
+        if self.stop.is_set():
+            self.project.set_meta(status="stopped", network_wait=None)
+            self.project.log.append("project/status", status="stopped")
+            return "stopped"
+        if budget and (reason := budget(self.project)):
+            self.note("budget_exhausted", reason=reason)
+            self.project.set_meta(status="paused_budget", blocked_reason=reason)
+            return "paused_budget"
+        reason = str(exc)
+        status = "waiting_human" if classify(reason) in ("setup", "limit") else "error"
+        self.project.set_meta(status=status, blocked_reason=reason[:1000])
+        self.note("escalated", rationale=f"planning: {reason[:500]}")
+        self.ask_doctor(None, f"Проект не смог начаться (планирование): {reason}")
+        self.project.log.append("project/status", status=status)
+        return status
+
+    def _needs_input(self):
+        if self.audit_blocked and not self.jobs:
+            self.project.set_meta(blocked_reason=self.audit_blocked)
+            return True
+        if not self.jobs:
+            paused = [tid for tid, count in self.review_retries.items() if count >= MAX_REVIEW_FAILURES]
+            if paused:
+                self.project.set_meta(blocked_reason=f"Нет вердикта ревьюера ({', '.join(paused)}). "
+                                      "Проверьте ревьюера и возобновите проект.")
+                return True
+        return self.waiting_on_humans()
+
+    def _schedule_until_done(self, budget):
         self.project.set_meta(status="running", network_wait=None)
         final = "running"
         while True:
@@ -1304,15 +1555,14 @@ class Manager:
                 final = "done"
                 break
             self.schedule()
-            if self.audit_blocked and not self.jobs:
-                self.project.set_meta(blocked_reason=self.audit_blocked)
-                final = "waiting_human"
-                break
-            if self.waiting_on_humans():
+            if self._needs_input():
                 final = "waiting_human"
                 break
             self._wake.wait(TICK_S)
             self._wake.clear()
+        return final
+
+    def _finish_jobs(self, final):
         if final != "done":
             self.stop.set()
         for fut in list(self.jobs.values()):
@@ -1326,6 +1576,8 @@ class Manager:
                 self._bg(self.job_refine)
             else:
                 self.project.log.append("harness/refine_skipped", reason="no failures this run")
+
+    def _wait_background(self):
         for fut in self.background:
             try:
                 fut.result(timeout=900)
@@ -1338,6 +1590,26 @@ class Manager:
                                    project=self.project.slug, config=self.cfg)
                 except Exception:
                     pass
+
+    @_owning_the_run
+    def run(self) -> str:
+        budget = self.kernel.get("budget")
+        skills = self.kernel.get("skills")
+        sk = self.cfg["skills"]
+        curated = skills.curate(sk["stale_after_days"], sk["archive_after_days"])
+        if curated:
+            self.project.log.append("skills/curated", actions=curated)
+        self.recover()
+        for plugin, error in self.kernel.failed.items():  # a plugin that failed to load is shown, never fatal
+            self.project.log.append("plugin/failed", plugin=plugin, error=error)
+        self.kernel.emit("project_start", project=self.project, resumed=bool(self.root_id))
+        if not self.root_id and (error := self._start_plan()) is not None:
+            status = self._planning_failure(error, budget)
+            self.kernel.emit("project_end", project=self.project, status=status, usage=self.project.meta["usage"])
+            return status
+        final = self._schedule_until_done(budget)
+        self._finish_jobs(final)
+        self._wait_background()
         self.pool.shutdown(wait=True)
         self.project.set_meta(status=final)
         self.note("finished", status=final, usage=self.project.meta["usage"])

@@ -1,4 +1,5 @@
 import subprocess
+import sys
 
 import pytest
 
@@ -134,3 +135,78 @@ def test_ctrl_c_stops_the_dashboard_and_commands_without_a_traceback(tmp_path, m
     assert "Arteliq остановлен." in out.out and "Traceback" not in out.out + out.err
     monkeypatch.setattr(cli, "cmd_web", interrupted)
     assert cli.main(["web"]) == 130 and "Остановлено." in capsys.readouterr().err
+
+
+def bundle(link, name):
+    folder = link.parent / (".arteliq-" + name)
+    folder.mkdir()
+    binary = folder / "arteliq"
+    binary.touch(mode=0o700)
+    (folder / "arteliq_core.so").touch()
+    return str(binary.relative_to(link.parent))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux native install")
+@pytest.mark.parametrize("failure", ["build", "switch", "missing", None])
+def test_native_update_and_rollback(repos, tmp_path, monkeypatch, failure):
+    from artel import native_install
+
+    dev, inst, up = repos
+    link = up.native_link = tmp_path / "arteliq-fast"
+    old = bundle(link, "old")
+    link.symlink_to(old)
+    v1 = g(inst, "rev-parse", "HEAD")
+    (dev / "native").mkdir()
+    v2 = publish(dev, "native change", {"native/file": "candidate"})
+
+    def build(root, entry):
+        assert (root / "native/file").read_text() == "candidate"
+        assert g(inst, "rev-parse", "HEAD") == v1
+        if failure == "build":
+            raise OSError("cargo failed")
+        return bundle(entry, "new")
+
+    def fail(*args):
+        raise OSError("cannot switch")
+
+    monkeypatch.setattr(native_install, "build", build)
+    if failure in ("build", "switch"):
+        if failure == "switch":
+            monkeypatch.setattr(native_install, "activate", fail)
+        with pytest.raises(UpdateError):
+            up.apply(verify=False)
+    else:
+        up.apply(verify=False)
+        assert link.readlink().parent.name == ".arteliq-new"
+        if failure == "missing":
+            (link.parent / old).unlink()
+            with pytest.raises(UpdateError, match="incomplete"):
+                up.rollback()
+            assert g(inst, "rev-parse", "HEAD") == v2
+            return
+        up.rollback()
+    assert g(inst, "rev-parse", "HEAD") == v1
+    assert str(link.readlink()) == old
+    assert len(g(inst, "worktree", "list").splitlines()) == 1
+
+
+def test_missing_cargo_aborts_before_staging(tmp_path, monkeypatch):
+    from artel import native_install
+
+    monkeypatch.setattr(native_install.shutil, "which", lambda *args, **kwargs: None)
+    with pytest.raises(FileNotFoundError, match="Cargo required"):
+        native_install.build(tmp_path, tmp_path / "arteliq-fast")
+    assert not list(tmp_path.iterdir())
+
+
+def test_update_checks_can_find_venv_programs_without_activation(repos):
+    dev, _, up = repos
+    check = """import os, sys
+from pathlib import Path
+
+def test_venv_first():
+    assert Path(os.environ["PATH"].split(os.pathsep)[0]) == Path(sys.executable).parent
+"""
+    target = publish(dev, "check interpreter", {"tests/test_invariants.py": check})
+    up.status(fetch=True)
+    assert up.verify(target)["ok"]

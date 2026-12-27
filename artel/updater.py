@@ -22,6 +22,8 @@ from pathlib import Path
 
 import yaml
 
+from . import native_install
+
 SMOKE = ("import importlib, pkgutil, artel, artel.cli\n"
          "for m in pkgutil.walk_packages(artel.__path__, 'artel.'):\n"
          "    if '.web.static' not in m.name: importlib.import_module(m.name)\n"
@@ -50,6 +52,7 @@ class Updater:
             home = artel_home()
         self.history_path = Path(home) / "update_history.json"
         self._last: dict | None = None
+        self.native_link = Path(sys.executable).parent / "arteliq-fast" if self.root == install_root() else None
 
     # --- git ------------------------------------------------------------
     def _git(self, *args: str, check: bool = True, cwd: Path | None = None) -> str:
@@ -131,6 +134,7 @@ class Updater:
             target = ["tests/test_invariants.py"] if mode == "invariants" and (wt / "tests" / "test_invariants.py").exists() \
                 else ["tests"]
             env = {**os.environ, "PYTHONPATH": str(wt), "PYTHONDONTWRITEBYTECODE": "1",
+                   "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""),
                    "ARTEL_HOME": str(tmp / "home")}
             if not self._ensure_pytest():
                 # no test runner and none could be installed (offline): at least prove the new version imports and
@@ -158,11 +162,54 @@ class Updater:
                 self._record({"action": "refused", "from": before, "to": target, "reason": "verification failed",
                               "output": v["output"][-800:]})
                 raise UpdateError(f"the new version fails its {v['mode']} checks; not installed:\n{v['output'][-1200:]}")
-        self._git("merge", "--ff-only", "--quiet", target)
-        deps = self._reinstall_deps() if st["deps_changed"] else None
+        old = new = None
+        link = self.native_link
+        if link and link.is_symlink() and self._git("diff", "--name-only", before, target, "--", "native"):
+            try:
+                old = native_install.active(link)
+                with tempfile.TemporaryDirectory(prefix="arteliq-native-") as tmp:
+                    wt = Path(tmp) / "candidate"
+                    self._git("worktree", "add", "--detach", "--quiet", str(wt), target)
+                    try:
+                        new = native_install.build(wt, link)
+                    finally:
+                        self._git("worktree", "remove", "--force", str(wt), check=False)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise UpdateError(f"native build failed before update: {exc}") from exc
+        self._switch(before, target, old, new, st["deps_changed"])
         entry = self._record({"action": "update", "from": before, "to": target, "commits": len(st["commits"]),
-                              "roadmap_done": [r["id"] for r in st["roadmap_done"]], "deps": deps})
+                              "roadmap_done": [r["id"] for r in st["roadmap_done"]],
+                              "native_from": old, "native_to": new,
+                              "deps": {"ok": True} if st["deps_changed"] else None})
         return {"updated": True, **entry, "restart_required": True}
+
+    def _switch(self, before, target, old, new, deps, rollback=False):
+        link = self.native_link
+        if self._git("rev-parse", "HEAD") != before or self._git("status", "--porcelain", "--untracked-files=no"):
+            raise UpdateError("checkout changed during update")
+        if new:
+            if not link or not link.is_symlink() or os.readlink(link) != old:
+                raise UpdateError("native installation changed since last update")
+            try:
+                native_install.validate(link, new)
+            except ValueError as exc:
+                raise UpdateError(str(exc)) from exc
+        if rollback:
+            self._git("reset", "--keep", "--quiet", target)
+        else:
+            self._git("merge", "--ff-only", "--quiet", target)
+        try:
+            if deps:
+                result = self._reinstall_deps()
+                if not result["ok"]:
+                    raise UpdateError(result["output"])
+            if new and link:
+                native_install.activate(link, new)
+        except (OSError, ValueError, subprocess.SubprocessError, UpdateError) as exc:
+            self._git("reset", "--keep", "--quiet", before)
+            if deps and not self._reinstall_deps()["ok"]:
+                raise UpdateError("source restored, check Python dependencies") from exc
+            raise UpdateError(f"switch failed, source restored: {exc}") from exc
 
     def rollback(self) -> dict:
         hist = [h for h in self.history() if h["action"] == "update"]
@@ -174,7 +221,8 @@ class Updater:
             raise UpdateError(f"HEAD is {cur[:10]}, not the last update {last['to'][:10]}; roll back by hand")
         if self._git("status", "--porcelain", "--untracked-files=no"):
             raise UpdateError("локальные изменения: сохраните (commit) или отмените их")
-        self._git("reset", "--hard", "--quiet", last["from"])
+        self._switch(cur, last["from"], last.get("native_to"), last.get("native_from"),
+                     bool(last.get("deps")), rollback=True)
         entry = self._record({"action": "rollback", "from": cur, "to": last["from"]})
         return {"rolled_back": True, **entry, "restart_required": True}
 

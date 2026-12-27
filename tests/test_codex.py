@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -288,6 +289,8 @@ def test_codex_killed_without_usage_is_flagged_not_silently_zero(env, monkeypatc
     assert out.status == "terminal" and out.usage["input_tokens"] == 0
     end = [e for e in project.log.read() if e["kind"] == "agent/end" and e.get("runtime") == "codex"][-1]
     assert end["usage_missing"] is True and end["usage"]["input_tokens"] == 0
+    row = [e for e in project.log.read() if e["kind"] == "agent/attempt"][-1]
+    assert row["reason"] == "grace" and not row["turn_completed"]
 
 
 def test_malformed_cli_lines_are_dropped_and_the_run_finishes(env, monkeypatch):
@@ -416,3 +419,176 @@ def test_stdout_reader_works_on_a_pipe_whose_fd_is_above_1024():
     finally:
         for fd in pad:
             os.close(fd)
+
+
+def test_resume_preserves_first_missing_usage_and_deduplicates_completion(env, monkeypatch):
+    from artel.adapters.agent import codex
+
+    cfg, project, _ = env
+    monkeypatch.setenv("FAKE_CODEX_LAZY", "1")
+    parse = codex.parse
+
+    def stream(line):
+        events = parse(line)
+        if events and events[0].kind == "usage":
+            if events[0].data["input_tokens"] == 90:
+                return []  # first process ended without a usage line
+            return events + events
+        return events
+
+    monkeypatch.setattr(codex, "parse", stream)
+    out, _ = _run(cfg, project)
+    events = project.log.read()
+    end = [e for e in events if e["kind"] == "agent/end"][-1]
+    rows = [e for e in events if e["kind"] == "agent/attempt" and e["invocation_id"] == end["invocation_id"]]
+    assert [(e["attempt"], e["usage_missing"], e["resumed"]) for e in rows] == [(1, True, False), (2, False, True)]
+    assert rows[1]["turn_completed"] and rows[1]["duration_s"] > 0 and end["usage_missing"]
+    assert out.usage == rows[1]["usage"] == {"input_tokens": 600, "output_tokens": 200, "cached": 400}
+    assert project.meta["usage"]["cached"] == 400
+    from artel.evolve.bench import collect_metrics
+
+    report = collect_metrics(project.root)
+    assert report["usage_missing"] >= 1 and not report["usd_known"]
+
+
+def test_two_codex_attempts_have_separate_deltas(env, monkeypatch):
+    cfg, project, _ = env
+    cfg["codex"]["usage_scope"] = "turn"  # compatibility with per-turn emitters
+    monkeypatch.setenv("FAKE_CODEX_LAZY", "1")
+    out, _ = _run(cfg, project)
+    rows = [e for e in project.log.read() if e["kind"] == "agent/attempt"]
+    assert [e["usage"]["input_tokens"] for e in rows] == [90, 600]
+    assert out.usage == {"input_tokens": 690, "output_tokens": 220, "cached": 410}
+    assert all(e["turn_completed"] and not e["usage_missing"] for e in rows)
+
+
+@pytest.mark.parametrize("usage", [None, {}, {"input_tokens": 1}, {"input_tokens": -1, "output_tokens": 2},
+                                   {"input_tokens": 5, "cached_input_tokens": 10, "output_tokens": 1}])
+def test_missing_or_invalid_usage_is_not_reported_as_zero(usage):
+    from artel.adapters.agent import codex
+
+    event, = codex.parse(json.dumps({"type": "turn.completed", "usage": usage}))
+    assert event.kind == "error" and event.data["turn_completed"]
+
+
+def test_loopback_probe_inside_fake_sandbox(env):
+    from artel.adapters.agent import codex
+
+    cfg, _, _ = env
+    cc = {**codex.settings(cfg), "network": False}
+    assert codex.loopback_capability(cc, cfg) == "available"
+
+
+@pytest.mark.parametrize("marker,want", [("loopback-denied", "denied"), ("unrelated", "unknown"),
+                                          ("loopback-ok", "available")])
+def test_probe_never_enables_network_or_rewrites_checks(env, monkeypatch, marker, want):
+    from artel.adapters.agent import codex, codex_support
+
+    cfg, project, _ = env
+    cfg["codex"]["network"] = False
+    calls = []
+
+    def probe(binary, command, network, env, timeout):
+        calls.append((command, network, timeout))
+        return subprocess.CompletedProcess([], 0, marker)
+
+    monkeypatch.setattr(codex_support, "_sandbox_command", probe)
+    monkeypatch.setattr(codex, "sandbox_mode", lambda *a, **kw: "sandbox")
+    task = {"id": "http-1", "checks": ["python test_http.py"]}
+    ctx = ToolContext(new_kernel(cfg), project, role="worker", workspace=project.shared, task=task)
+    from artel.runtimes import run_agent
+
+    cfg = deep_merge(cfg, {"runtime_by_role": {"worker": "codex"}})
+    run_agent(new_kernel(cfg), project, role="worker", system="Test", first_user="Проверь HTTP сервер",
+              ctx=ctx, max_turns=40, purpose="test")
+    assert len(calls) == 1 and calls[0][1:] == (False, 5)
+    events = project.log.read()
+    assert [x["status"] for x in events if x["kind"] == "codex/loopback"] == [want]
+    prompt = [x["system"] for x in events if x["kind"] == "agent/start"][-1]
+    assert ("unverified, never passed" in prompt) == (want == "denied")
+    assert task["checks"] == ["python test_http.py"]
+
+
+def test_probe_timeout_is_inconclusive(env, monkeypatch):
+    from artel.adapters.agent import codex, codex_support
+
+    cfg, _, _ = env
+
+    def timeout(*args):
+        raise subprocess.TimeoutExpired("probe", 5)
+
+    monkeypatch.setattr(codex_support, "_sandbox_command", timeout)
+    assert codex.loopback_capability(codex.settings(cfg), cfg) == "unknown"
+
+
+def test_resume_uses_thread_total_once(env, monkeypatch):
+    cfg, project, _ = env
+    monkeypatch.setenv("FAKE_CODEX_LAZY", "1")
+    out, _ = _run(cfg, project)
+    rows = [e for e in project.log.read() if e["kind"] == "agent/attempt"]
+    assert [r["usage"] for r in rows] == [
+        {"input_tokens": 90, "output_tokens": 20, "cached": 10},
+        {"input_tokens": 510, "output_tokens": 180, "cached": 390},
+    ]
+    assert out.usage == dict(input_tokens=600, output_tokens=200, cached=400)
+    assert project.meta["usage"]["cached"] == 400
+
+
+def _checkpoint(monkeypatch, project):
+    from artel.adapters.agent import codex
+
+    thread = "01a29b7c-49f2-7461-ad4a-d3c3495fb428"
+    root = Path(os.environ["CODEX_HOME"]) / "sessions/2026/12/22"
+    root.mkdir(parents=True)
+    path = root / f"rollout-2026-12-22T12-00-00-{thread}.jsonl"
+    total = {"input_tokens": 323602, "cached_input_tokens": 295178, "output_tokens": 1949}
+    rows = [{"type": "session_meta", "payload": {"cwd": str(project.shared), "id": thread}},
+            {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": total}}}]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    parse = codex.parse
+    monkeypatch.setattr(codex, "parse", lambda line: parse(line.replace('"th-1"', json.dumps(thread))))
+    monkeypatch.setattr(codex, "TERMINAL_GRACE_S", 0.3)
+    monkeypatch.setenv("FAKE_CODEX_NO_USAGE", "1")
+
+
+def test_interrupted_codex_recovers_partial_without_claiming_completion(env, monkeypatch):
+    cfg, project, _ = env
+    _checkpoint(monkeypatch, project)
+    out, _ = _run(cfg, project)
+    row = [e for e in project.log.read() if e["kind"] == "agent/attempt"][-1]
+    assert out.status == "terminal"
+    assert row["usage_source"] == "rollout_partial" and row["usage_missing"] and not row["turn_completed"]
+    assert row["usage"] == out.usage == dict(input_tokens=28424, output_tokens=1949, cached=295178)
+    assert project.meta["usage"]["cached"] == 295178
+
+
+def test_active_codex_stops_on_budget_checkpoint(env, monkeypatch):
+    cfg, project, _ = env
+    _checkpoint(monkeypatch, project)
+    cfg["budgets"]["max_total_tokens"] = 30000
+    out, _ = _run(cfg, project)
+    assert out.status == "budget" and out.usage["output_tokens"] == 1949
+    rows = [e for e in project.log.read() if e["kind"] == "agent/attempt"]
+    assert len(rows) == 1 and rows[0]["reason"] == "budget"
+
+
+def test_budget_prevents_resume_with_insufficient_headroom(env, monkeypatch):
+    cfg, project, _ = env
+    monkeypatch.setenv("FAKE_CODEX_LAZY", "1")
+    u = project.meta["usage"]
+    cfg["budgets"].update(max_total_tokens=180000, min_call_tokens=4096)
+    project.add_usage(175850 - u["input_tokens"] - u["output_tokens"], 0)
+    out, _ = _run(cfg, project)
+    assert out.status == "budget" and "4096" in out.error
+    assert len([e for e in project.log.read() if e["kind"] == "agent/attempt"]) == 1
+
+
+def test_codex_bridge_stops_repeating_failed_submissions(env, monkeypatch):
+    from artel.adapters.agent import loop
+
+    cfg, project, _ = env
+    monkeypatch.setattr(loop, "execute_tool", lambda *args: ("unknown artifact", True))
+    out, _ = _run(cfg, project)
+    stages = [e["stage"] for e in project.log.read() if e["kind"] == "agent/loop"]
+    assert stages == ["warn", "stop"]
+    assert out.status == "stalled" and out.error.startswith("loop")

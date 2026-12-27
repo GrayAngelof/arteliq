@@ -190,6 +190,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reviewer": "medium", "librarian": "low", "refiner": "low", "intake": "low", "concierge": "low",
     },
     "roles": {                           # cost control for coordination roles (all overridable)
+        "adaptive": False,               # opt in to bounded single-file plans with explicit checks
         "skip_on_easy": True,            # skip the goal audit when the whole run was small and clean
         "easy_max_tasks": 2,             # easy run: at most this many tasks...
         "easy_max_tool_calls": 15,       # ...at most this many worker tool calls in total...
@@ -201,6 +202,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_turns_per_run": 40,         # model requests per worker run
         "max_attempts": 4,               # runs per task before the circuit breaker replans it
         "max_replans": 3,                # replans of one task before it goes to a person (no endless circling)
+        "min_call_tokens": 4096,         # headroom for a fresh call, capped at 10% of total
         "max_total_tokens": 0,           # 0 = unlimited
         "max_hours": 0,                  # 0 = unlimited
         "max_audit_rounds": 0,           # 0 = unlimited goal audits

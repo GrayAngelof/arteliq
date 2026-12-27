@@ -49,6 +49,13 @@ def _terminal(ctx: ToolContext, name: str, payload: dict) -> str:
     return f"{name} accepted"
 
 
+def _validate_artifacts(ctx, artifacts):
+    missing = [a for a in (artifacts or []) if not ctx.resolve(a).exists()]
+    if missing:
+        raise ToolError(f"artifacts do not exist: {missing}. Bare relative paths resolve in the workspace. "
+                        "For deliverables use shared/path/to/file or an absolute path.")
+
+
 def task_submit(ctx: ToolContext, summary: str, evidence: str, artifacts: list = None) -> str:
     if not evidence.strip():
         raise ToolError("evidence is required: paste the command output, test results or file listing that "
@@ -57,9 +64,7 @@ def task_submit(ctx: ToolContext, summary: str, evidence: str, artifacts: list =
     if code_edits and not ctx.outputs:
         raise ToolError(f"you edited code ({', '.join(code_edits[:5])}) but ran nothing this run; execute it or its "
                         "tests with `bash` and submit that output as evidence")
-    missing = [a for a in (artifacts or []) if not ctx.resolve(a).exists()]
-    if missing:
-        raise ToolError(f"artifacts do not exist: {missing}")
+    _validate_artifacts(ctx, artifacts)
     return _terminal(ctx, "task_submit", {"summary": summary, "evidence": evidence, "artifacts": artifacts or []})
 
 
@@ -72,6 +77,10 @@ def task_block(ctx: ToolContext, reason: str, evidence: str, needs_human: bool =
 
 def review_verdict(ctx: ToolContext, passed: bool, feedback: str, failed_criteria: list = None,
                    checks_cover_criteria: bool = False) -> str:
+    if not isinstance(passed, bool) or not isinstance(checks_cover_criteria, bool):
+        raise ToolError("passed and checks_cover_criteria must be booleans")
+    if not isinstance(feedback, str):
+        raise ToolError("feedback must be text")
     if not passed and not feedback.strip():
         raise ToolError("a failing verdict needs actionable feedback")
     return _terminal(ctx, "review_verdict", {"passed": bool(passed), "feedback": feedback,
@@ -253,7 +262,8 @@ def setup(kernel) -> None:
         "task_submit", "Submit your task for review once EVERY acceptance criterion is met. `evidence` must contain "
         "real proof (command output, test results, file listings). Reviewers verify independently.",
         {**S, "properties": {"summary": {"type": "string"}, "evidence": {"type": "string"},
-                             "artifacts": {"type": "array", "items": {"type": "string"}}},
+                             "artifacts": {"type": "array", "items": {"type": "string"},
+                                           "description": "Use shared/path/to/file or absolute paths."}},
          "required": ["summary", "evidence"]}, task_submit, roles=("worker",), terminal=True))
     kernel.register_tool(ToolSpec(
         "task_block", "Declare a hard blocker you cannot work around, with host-observable proof. Set needs_human "

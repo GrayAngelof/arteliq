@@ -1,0 +1,9 @@
+id: rounding
+kind: bugfix
+goal: |-
+  Fix rounding of ties away from zero in amounts.py
+  Check: python -m pytest -q
+seed: seed
+timeout_s: 600
+hidden:
+  - python -m unittest discover -s .artel_eval -p test_hidden.py

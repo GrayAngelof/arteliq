@@ -6,7 +6,7 @@ continuation); ``NO_PROGRESS_CAP`` consecutive turns without any tool call end t
 run as ``stalled`` so the manager can back off and retry with a fresh context.
 Every request and response is written to the event log.
 
-``LoopDetector`` watches for a model repeating itself: the same tool call in a row, or
+``LoopDetector`` watches for unchanged one-, two- and three-call cycles or
 the same 50-character chunk of text over and over. The first detection injects a
 corrective note; a recurrence ends the run as ``stalled`` with error ``loop``.
 """
@@ -15,14 +15,13 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from dataclasses import dataclass, field
 from typing import Any
 
 from .contracts import REQUIRED_FIELDS, Event
 from .contracts._base import ContractError
 from .plugins.llm_providers import LLMError
-from .prompts import CONTINUATION
+from .prompts import continuation_for
 from .tooling import ToolContext, ToolError, present_output
 
 NO_PROGRESS_CAP = 3
@@ -141,6 +140,8 @@ class LoopDetector:
     def __init__(self) -> None:
         self._tool_key: str | None = None
         self._tool_count = 0
+        self._results: list[int] = []
+        self._result_lock = threading.Lock()
         self._tool_warned = False
         self._text_warned = False
         self._reset_text()
@@ -159,6 +160,33 @@ class LoopDetector:
             return "stop"
         if self._tool_count >= TOOL_LOOP_THRESHOLD:
             self._tool_warned = True
+            return "warn"
+        return None
+
+    def observe_result(self, name: str, args: Any, text: str, failed: bool, *, single=True) -> str | None:
+        """Bounded history of calls AND outcomes. A changing poll or an edit breaks a cycle."""
+        key = hash((name, json.dumps(args, sort_keys=True, default=str), text, failed))
+        with self._result_lock:
+            if not failed and name in ("apply_patch", "edit_file", "write_file"):
+                self._results.clear()
+                return None
+            if not single and self._results and self._results[-1] != key:
+                self._tool_count, self._tool_warned = 1, False
+            self._results = [*self._results[-11:], key]
+            for period in range(1 if single else 2, 4):
+                stage = self._cycle(period)
+                if stage:
+                    return stage
+        return None
+
+    def _cycle(self, period: int) -> str | None:
+        block = self._results[-period:]
+        if period > 1 and len(set(block)) == 1:
+            return None
+        repeats = TOOL_LOOP_THRESHOLD if period == 1 else 3
+        if self._results[-period * (repeats + 1):] == block * (repeats + 1):
+            return "stop"
+        if self._results[-period * repeats:] == block * repeats:
             return "warn"
         return None
 
@@ -215,6 +243,7 @@ class Outcome:
     digest: list = field(default_factory=list)
     error: str = ""
     cost_usd: float = 0.0
+    review_revision: str = ""  # set by the manager, never taken from a tool payload
 
     @property
     def name(self) -> str | None:
@@ -285,183 +314,380 @@ def execute_tool(kernel, ctx: ToolContext, name: str, args: dict) -> tuple[str, 
     return kernel.waterfall("tool/execute", {"name": name, "args": args, "ctx": ctx}, final)
 
 
-def run_loop(kernel, project, *, role: str, system: str, first_user: str, ctx: ToolContext, max_turns: int,
-             purpose: str, persona=None, stop_event: threading.Event | None = None,
-             tool_names: list | None = None) -> Outcome:
-    llm, model_override = get_llm(kernel, role)
-    specs = kernel.tools_for(role, tool_names)
-    tools = [s.schema() for s in specs]
-    model = model_override or project.model_for(role, persona)
-    effort = ctx.state.get("effort") or project.effort_for(role, persona)
-    max_tokens = int(kernel.config.get("max_tokens", 16000))
-    actor = persona.name if persona else role
-    task_id = (ctx.task or {}).get("id")
-    out = Outcome(status="turn_limit")
-    messages: list[dict] = [{"role": "user", "content": first_user}]
-    journal_agent_event(project.log, "agent/start", actor=actor, role=role, purpose=purpose, task_id=task_id, model=model,
-                       effort=effort, system=system, user=first_user, tools=[t["name"] for t in tools])
-    seen_comments = len(project.board.comments(task_id)) if task_id else 0
-    idle_turns = 0
-    usage_missing = False
-    detector = LoopDetector()
+def run_loop(
+    kernel,
+    project,
+    *,
+    role: str,
+    system: str,
+    first_user: str,
+    ctx: ToolContext,
+    max_turns: int,
+    purpose: str,
+    persona=None,
+    stop_event: threading.Event | None = None,
+    tool_names: list | None = None,
+) -> Outcome:
+    run = _NativeRun(kernel, project, role, system, first_user, ctx, purpose, persona, tool_names)
+    return run.drive(max_turns, stop_event)
 
-    def loop_event(loop_kind: str, stage: str, **details: Any) -> None:
-        project.log.append("agent/loop", actor=actor, task_id=task_id, loop_kind=loop_kind,
-                           stage=stage, details=details)
 
-    for turn in range(1, max_turns + 1):
-        if stop_event is not None and stop_event.is_set():
-            out.status = "stopped"
-            break
-        budget = kernel.get("budget")
-        reason = budget(project) if budget else None
-        if reason:
-            out.status, out.error = "budget", reason
-            break
-        threshold = int(kernel.config.get("compact_prune_tokens", COMPACT_PRUNE_TOKENS))
-        if estimate_tokens(messages) > threshold:
-            messages, cleared = prune_tool_results(messages)
-            if cleared:
-                project.log.append("agent/compaction", actor=actor, task_id=task_id, stage="prune", cleared=cleared,
-                                   tokens=estimate_tokens(messages))
-            if estimate_tokens(messages) > int(kernel.config.get("compact_summarize_tokens",
-                                                                 COMPACT_SUMMARIZE_TOKENS)):
-                def _summarize(transcript: str) -> str:
-                    r = llm.chat(system=_SUMMARY_PROMPT, messages=[{"role": "user", "content": transcript}],
-                                 tools=[], model=model, effort=effort, max_tokens=2000, purpose="compaction")
-                    return "\n".join(b["text"] for b in r.blocks if b["type"] == "text")
+class _NativeRun:
+    """One native model conversation. Its usage includes context summarization."""
 
-                before = len(messages)
-                compacted = compact_messages(messages, _summarize)
-                if compacted:
-                    messages = compacted
-                    project.log.append("agent/compaction", actor=actor, task_id=task_id, stage="summarize",
-                                       messages_before=before, messages_after=len(messages),
-                                       tokens=estimate_tokens(messages))
-        req = {"system": system, "messages": messages, "tools": tools, "model": model, "effort": effort,
-               "max_tokens": max_tokens, "purpose": purpose}
-        try:
-            resp = kernel.waterfall("llm/request", req, lambda c: llm.chat(**c))
-        except LLMError as exc:
-            out.status, out.error = "error", str(exc)
-            journal_agent_event(project.log, "llm/error", actor=actor, task_id=task_id, error=str(exc))
-            break
-        out.turns = turn
+    def __init__(self, kernel, project, role, system, first_user, ctx, purpose, persona, tool_names):
+        self.kernel, self.project, self.role, self.ctx = kernel, project, role, ctx
+        self.system, self.purpose = system, purpose
+        self.llm, model_override = get_llm(kernel, role)
+        self.specs = kernel.tools_for(role, tool_names)
+        self.tools = [s.schema() for s in self.specs]
+        self.model = model_override or project.model_for(role, persona)
+        self.effort = ctx.state.get("effort") or project.effort_for(role, persona)
+        self.max_tokens = int(kernel.config.get("max_tokens", 16000))
+        self.actor = persona.name if persona else role
+        self.task_id = (ctx.task or {}).get("id")
+        self.out = Outcome(status="turn_limit")
+        self.messages: list[dict] = [{"role": "user", "content": first_user}]
+        journal_agent_event(
+            project.log,
+            "agent/start",
+            actor=self.actor,
+            role=role,
+            purpose=purpose,
+            task_id=self.task_id,
+            model=self.model,
+            effort=self.effort,
+            system=system,
+            user=first_user,
+            tools=[t["name"] for t in self.tools],
+        )
+        self.seen_comments = len(project.board.comments(self.task_id)) if self.task_id else 0
+        self.idle_turns = 0
+        self.usage_missing = False
+        self.detector = LoopDetector()
+
+    def account(self, resp):
         for k in ("input_tokens", "output_tokens", "cached"):
-            out.usage[k] = out.usage.get(k, 0) + resp.usage.get(k, 0)
+            self.out.usage[k] = self.out.usage.get(k, 0) + resp.usage.get(k, 0)
         if not resp.usage:  # the provider reported nothing for this response: the totals are incomplete
-            usage_missing = True
+            self.usage_missing = True
         from .analytics import cost_usd as _price
 
         cost = _price(resp.model, resp.usage.get("input_tokens", 0), resp.usage.get("output_tokens", 0)) or 0.0
-        out.cost_usd += cost
-        project.add_usage(resp.usage.get("input_tokens", 0), resp.usage.get("output_tokens", 0), cost_usd=cost,
-                          cached=resp.usage.get("cached", 0))
-        journal_agent_event(project.log, "llm/response", actor=actor, role=role, task_id=task_id, turn=turn, model=resp.model,
-                           stop_reason=resp.stop_reason, usage=resp.usage, blocks=resp.blocks)
-        if ctx.run_id:
-            project.board.heartbeat(ctx.run_id, turns=turn, tool_calls=out.tool_calls,
-                                    tokens_in=out.usage["input_tokens"], tokens_out=out.usage["output_tokens"])
-        messages.append({"role": "assistant", "content": resp.raw_content})
+        self.out.cost_usd += cost
+        self.project.add_usage(
+            resp.usage.get("input_tokens", 0),
+            resp.usage.get("output_tokens", 0),
+            cost_usd=cost,
+            cached=resp.usage.get("cached", 0),
+        )
+
+    def loop_event(self, loop_kind: str, stage: str, **details: Any) -> None:
+        self.project.log.append(
+            "agent/loop", actor=self.actor, task_id=self.task_id, loop_kind=loop_kind, stage=stage, details=details
+        )
+
+    def compact(self):
+        threshold = int(self.kernel.config.get("compact_prune_tokens", COMPACT_PRUNE_TOKENS))
+        if estimate_tokens(self.messages) > threshold:
+            self.messages, cleared = prune_tool_results(self.messages)
+            if cleared:
+                self.project.log.append(
+                    "agent/compaction",
+                    actor=self.actor,
+                    task_id=self.task_id,
+                    stage="prune",
+                    cleared=cleared,
+                    tokens=estimate_tokens(self.messages),
+                )
+            if estimate_tokens(self.messages) > int(
+                self.kernel.config.get("compact_summarize_tokens", COMPACT_SUMMARIZE_TOKENS)
+            ):
+
+                def _summarize(transcript: str) -> str:
+                    r = self.llm.chat(
+                        system=_SUMMARY_PROMPT,
+                        messages=[{"role": "user", "content": transcript}],
+                        tools=[],
+                        model=self.model,
+                        effort=self.effort,
+                        max_tokens=2000,
+                        purpose="compaction",
+                    )
+                    self.account(r)
+                    self.project.log.append(
+                        "agent/summary_usage", actor=self.actor, task_id=self.task_id, usage=r.usage
+                    )
+                    return "\n".join(b["text"] for b in r.blocks if b["type"] == "text")
+
+                before = len(self.messages)
+                compacted = compact_messages(self.messages, _summarize)
+                if compacted:
+                    self.messages = compacted
+                    self.project.log.append(
+                        "agent/compaction",
+                        actor=self.actor,
+                        task_id=self.task_id,
+                        stage="summarize",
+                        messages_before=before,
+                        messages_after=len(self.messages),
+                        tokens=estimate_tokens(self.messages),
+                    )
+                    return True
+        return False
+
+    def request(self, turn):
+        req = {
+            "system": self.system,
+            "messages": self.messages,
+            "tools": self.tools,
+            "model": self.model,
+            "effort": self.effort,
+            "max_tokens": self.max_tokens,
+            "purpose": self.purpose,
+        }
+        try:
+            resp = self.kernel.waterfall("llm/request", req, lambda c: self.llm.chat(**c))
+        except LLMError as exc:
+            self.out.status, self.out.error = "error", str(exc)
+            journal_agent_event(self.project.log, "llm/error", actor=self.actor, task_id=self.task_id, error=str(exc))
+            return None
+        self.out.turns = turn
+        self.account(resp)
+        journal_agent_event(
+            self.project.log,
+            "llm/response",
+            actor=self.actor,
+            role=self.role,
+            task_id=self.task_id,
+            turn=turn,
+            model=resp.model,
+            stop_reason=resp.stop_reason,
+            usage=resp.usage,
+            blocks=resp.blocks,
+        )
+        if self.ctx.run_id:
+            self.project.board.heartbeat(
+                self.ctx.run_id,
+                turns=turn,
+                tool_calls=self.out.tool_calls,
+                tokens_in=self.out.usage["input_tokens"],
+                tokens_out=self.out.usage["output_tokens"],
+            )
+        self.messages.append({"role": "assistant", "content": resp.raw_content})
         for b in resp.blocks:
             if b["type"] == "text" and b["text"].strip():
-                out.digest.append(f"ASSISTANT: {_short(b['text'], 600)}")
+                self.out.digest.append(f"ASSISTANT: {_short(b['text'], 600)}")
 
         if resp.stop_reason == "refusal":
-            out.status, out.error = "refused", "model declined the request"
-            break
+            self.out.status, self.out.error = "refused", "model declined the request"
+            return None
 
-        notes: list[str] = []
+        return resp
+
+    def check_text(self, resp, notes):
         for b in resp.blocks:
-            if b["type"] == "text" and (verdict := detector.observe_text(b["text"])):
-                loop_event("text", verdict, chunk_size=TEXT_CHUNK_SIZE, repeats=TEXT_LOOP_THRESHOLD)
+            if b["type"] == "text" and (verdict := self.detector.observe_text(b["text"])):
+                self.loop_event("text", verdict, chunk_size=TEXT_CHUNK_SIZE, repeats=TEXT_LOOP_THRESHOLD)
                 if verdict == "stop":
-                    out.status, out.error = "stalled", "loop: repeated text"
+                    self.out.status, self.out.error = "stalled", "loop: repeated text"
                     break
                 notes.append(LOOP_NOTE.format(what="the same text keeps recurring"))
-        if out.error:
-            break
 
+    def truncated(self, uses, turn, notes):
+        # cut mid-response: the call's arguments may be incomplete, so none of them runs. Each tool_use still
+        # gets its tool_result (the API rejects an unanswered one), then the model is asked to finish.
+        self.project.log.append(
+            "agent/truncated_tools", actor=self.actor, task_id=self.task_id, turn=turn, tools=[b["name"] for b in uses]
+        )
+        self.messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": b["id"],
+                        "is_error": True,
+                        "content": "NOT run: your response was truncated at the token limit, so this call may be "
+                        "incomplete.",
+                    }
+                    for b in uses
+                ]
+                + [
+                    {
+                        "type": "text",
+                        "text": "\n\n".join(
+                            [
+                                "Your output was cut off at the token limit and the tool calls in it were not run. Continue "
+                                "and repeat the call(s); put large content into files in smaller pieces."
+                            ]
+                            + notes
+                        ),
+                    }
+                ],
+            }
+        )
+
+    def invoke(self, b):
+        self.out.tool_calls += 1
+        journal_agent_event(
+            self.project.log,
+            "tool/call",
+            actor=self.actor,
+            task_id=self.task_id,
+            tool=b["name"],
+            input=b["input"],
+            call_id=b["id"],
+        )
+        text, is_error = execute_tool(self.kernel, self.ctx, b["name"], b["input"])
+        journal_agent_event(
+            self.project.log,
+            "tool/result",
+            actor=self.actor,
+            task_id=self.task_id,
+            tool=b["name"],
+            call_id=b["id"],
+            is_error=is_error,
+            output=text[:4000],
+        )
+        self.out.digest.append(
+            f"TOOL {b['name']}({_short(b['input'])}) -> {'ERROR ' if is_error else ''}{_short(text, 300)}"
+        )
+        return text, is_error
+
+    def repeated_result(self, b, text, is_error, notes):
+        stage = self.detector.observe_result(b["name"], b["input"], text, is_error, single=False)
+        if stage and not self.ctx.terminal:
+            self.loop_event("tool", stage, tool=b["name"], input=_short(b["input"]))
+            if stage == "stop":
+                self.out.status, self.out.error = "stalled", "loop: repeated tool cycle"
+                return True
+            notes.append(LOOP_NOTE.format(what="unchanged tool cycle"))
+        return False
+
+    def respond(self, results, notes):
+        content: list[dict] = results
+        if self.task_id:
+            comments = self.project.board.comments(self.task_id)
+            fresh = [c for c in comments[self.seen_comments :] if c["author"] == "human"]
+            self.seen_comments = len(comments)
+            if fresh:
+                content = results + [
+                    {"type": "text", "text": "Message from the human operator:\n" + "\n".join(c["body"] for c in fresh)}
+                ]
+        content = content + [{"type": "text", "text": n} for n in notes]
+        self.messages.append({"role": "user", "content": content})
+
+    def tools_step(self, uses, notes):
+        self.idle_turns = 0
+        results = []
+        for b in uses:
+            if verdict := self.detector.observe_tool(b["name"], b["input"]):
+                self.loop_event("tool", verdict, tool=b["name"], input=_short(b["input"]), count=TOOL_LOOP_THRESHOLD)
+                if verdict == "stop":
+                    self.out.status, self.out.error = "stalled", f"loop: repeated tool call {b['name']}"
+                    return
+                notes.append(LOOP_NOTE.format(what=f"identical {b['name']} calls"))
+            text, is_error = self.invoke(b)
+            if self.repeated_result(b, text, is_error, notes):
+                return
+            results.append(
+                {
+                    "type": "tool_result",
+                    "tool_use_id": b["id"],
+                    "content": present_output(self.ctx, b["name"], text),
+                    "is_error": is_error,
+                }
+            )
+        self.respond(results, notes)
+        if self.ctx.terminal:
+            self.out.status, self.out.terminal = "terminal", self.ctx.terminal
+
+    def idle(self, resp, notes):
+        if resp.stop_reason == "max_tokens":
+            self.messages.append(
+                {
+                    "role": "user",
+                    "content": "\n\n".join(
+                        [
+                            "Your output was cut off at the token limit. Continue, and put large content into files with "
+                            "tools."
+                        ]
+                        + notes
+                    ),
+                }
+            )
+            return
+        self.idle_turns += 1
+        if self.idle_turns >= NO_PROGRESS_CAP:
+            self.out.status, self.out.error = "stalled", f"{self.idle_turns} consecutive turns without tool use"
+            return
+        self.project.log.append(
+            "agent/continuation", actor=self.actor, task_id=self.task_id, idle_turns=self.idle_turns
+        )
+        self.messages.append({"role": "user", "content": "\n\n".join([continuation_for(self.specs)] + notes)})
+
+    def advance(self, resp, turn):
+        notes: list[str] = []
+        self.check_text(resp, notes)
+        if self.out.error:
+            return
         uses = [b for b in resp.blocks if b["type"] == "tool_use"]
         if uses and resp.stop_reason == "max_tokens":
-            # cut mid-response: the call's arguments may be incomplete, so none of them runs. Each tool_use still
-            # gets its tool_result (the API rejects an unanswered one), then the model is asked to finish.
-            project.log.append("agent/truncated_tools", actor=actor, task_id=task_id, turn=turn,
-                               tools=[b["name"] for b in uses])
-            messages.append({"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": b["id"], "is_error": True,
-                 "content": "NOT run: your response was truncated at the token limit, so this call may be "
-                            "incomplete."} for b in uses] + [
-                {"type": "text", "text": "\n\n".join(
-                    ["Your output was cut off at the token limit and the tool calls in it were not run. Continue "
-                     "and repeat the call(s); put large content into files in smaller pieces."] + notes)}]})
-            continue
-        if uses:
-            idle_turns = 0
-            results = []
-            for b in uses:
-                if verdict := detector.observe_tool(b["name"], b["input"]):
-                    loop_event("tool", verdict, tool=b["name"], input=_short(b["input"]), count=TOOL_LOOP_THRESHOLD)
-                    if verdict == "stop":
-                        out.status, out.error = "stalled", f"loop: repeated tool call {b['name']}"
-                        break
-                    notes.append(LOOP_NOTE.format(what=f"identical {b['name']} calls"))
-                out.tool_calls += 1
-                journal_agent_event(project.log, "tool/call", actor=actor, task_id=task_id, tool=b["name"], input=b["input"],
-                                   call_id=b["id"])
-                text, is_error = execute_tool(kernel, ctx, b["name"], b["input"])
-                journal_agent_event(project.log, "tool/result", actor=actor, task_id=task_id, tool=b["name"], call_id=b["id"],
-                                   is_error=is_error, output=text[:4000])
-                out.digest.append(f"TOOL {b['name']}({_short(b['input'])}) -> {'ERROR ' if is_error else ''}"
-                                  f"{_short(text, 300)}")
-                results.append({"type": "tool_result", "tool_use_id": b["id"],
-                                "content": present_output(ctx, b["name"], text), "is_error": is_error})
-            if out.error:
-                break
-            content: list[dict] = results
-            if task_id:
-                comments = project.board.comments(task_id)
-                fresh = [c for c in comments[seen_comments:] if c["author"] == "human"]
-                seen_comments = len(comments)
-                if fresh:
-                    content = results + [{"type": "text", "text": "Message from the human operator:\n" +
-                                          "\n".join(c["body"] for c in fresh)}]
-            content = content + [{"type": "text", "text": n} for n in notes]
-            messages.append({"role": "user", "content": content})
-            if ctx.terminal:
-                out.status, out.terminal = "terminal", ctx.terminal
-                break
-            continue
+            self.truncated(uses, turn, notes)
+        elif uses:
+            self.tools_step(uses, notes)
+        else:
+            self.idle(resp, notes)
 
-        if resp.stop_reason == "max_tokens":
-            messages.append({"role": "user", "content": "\n\n".join(
-                ["Your output was cut off at the token limit. Continue, and put large content into files with "
-                 "tools."] + notes)})
-            continue
-        idle_turns += 1
-        if idle_turns >= NO_PROGRESS_CAP:
-            out.status, out.error = "stalled", f"{idle_turns} consecutive turns without tool use"
-            break
-        project.log.append("agent/continuation", actor=actor, task_id=task_id, idle_turns=idle_turns)
-        messages.append({"role": "user", "content": "\n\n".join([CONTINUATION] + notes)})
+    def exhausted(self):
+        budget = self.kernel.get("budget")
+        reason = budget(self.project) if budget else None
+        if reason:
+            self.out.status, self.out.error = "budget", reason
+        return bool(reason)
 
-    journal_agent_event(project.log, "agent/end", actor=actor, role=role, purpose=purpose, task_id=task_id, status=out.status,
-                       terminal=out.name, turns=out.turns, tool_calls=out.tool_calls, usage=out.usage, error=out.error,
-                       **({"usage_missing": True} if usage_missing else {}))
-    return out
+    def ready(self):
+        if self.exhausted():
+            return False
+        return not self.compact() or not self.exhausted()
+
+    def drive(self, max_turns, stop_event):
+        for turn in range(1, max_turns + 1):
+            if stop_event and stop_event.is_set():
+                self.out.status = "stopped"
+                break
+            if not self.ready():
+                break
+            resp = self.request(turn)
+            if resp is None:
+                break
+            self.advance(resp, turn)
+            if self.out.error or self.out.terminal:
+                break
+
+        self.finish()
+        return self.out
+
+    def finish(self):
+        journal_agent_event(
+            self.project.log,
+            "agent/end",
+            actor=self.actor,
+            role=self.role,
+            purpose=self.purpose,
+            task_id=self.task_id,
+            status=self.out.status,
+            terminal=self.out.name,
+            turns=self.out.turns,
+            tool_calls=self.out.tool_calls,
+            usage=self.out.usage,
+            error=self.out.error,
+            **({"usage_missing": True} if self.usage_missing else {}),
+        )
 
 
 def budget_guard(config: dict):
-    """Return a callable that names the exhausted budget, or None while within limits."""
-    b = config.get("budgets", {})
+    from .budget import Budget
 
-    def check(project) -> str | None:
-        meta = project.meta
-        u = meta["usage"]
-        if b.get("max_total_tokens") and u["input_tokens"] + u["output_tokens"] >= b["max_total_tokens"]:
-            return f"token budget {b['max_total_tokens']} exhausted"
-        if b.get("max_hours") and time.time() - meta["created_at"] >= b["max_hours"] * 3600:
-            return f"time budget {b['max_hours']}h exhausted"
-        return None
-
-    return check
+    return Budget(config)

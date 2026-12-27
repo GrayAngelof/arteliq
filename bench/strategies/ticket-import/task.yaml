@@ -1,0 +1,17 @@
+id: ticket-import
+kind: feature
+goal: |-
+  Add import_csv(text) to tickets.py and support "python cli.py import" using UTF-8 CSV on stdin.
+  The first nonblank row must be the exact header id,title. Ignore blank rows. Trim fields,
+  reject empty fields or rows with the wrong column count, and preserve quoted commas and newlines.
+  Treat IDs as case-sensitive strings. Deduplicate equal records by ID after trimming. Conflicting
+  titles for the same ID must reject the entire input. Return a list of {"id": ..., "title": ...}
+  in first-seen order. Invalid input raises ValueError. CLI import prints that list as JSON and
+  exits 0, or exits 2 with a diagnostic on stderr and no stdout on error.
+  Preserve the existing create API and CLI, including whitespace in legacy titles.
+  Use only the Python standard library and add tests.
+  Check: python -m unittest discover -v
+seed: seed
+timeout_s: 900
+hidden:
+  - python -m unittest discover -s .artel_eval -p test_hidden.py

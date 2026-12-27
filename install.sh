@@ -38,7 +38,7 @@ Arteliq installer for Linux and macOS.
   --yes        do not ask for confirmation
   --remove-root  remove the root wrapper (/usr/local/sbin/artel-root) and its sudoers rule, then exit
 Piped:  gh api repos/MisterReds/arteliq/contents/install.sh -H "Accept: application/vnd.github.raw" | bash -s -- --reinstall
-Env:    ARTEL_REPO ARTEL_DIR ARTEL_VENV ARTEL_BIN ARTEL_PORT (dashboard port, default 8765) ARTEL_REINSTALL=1 ARTEL_ALLOW_ROOT=1|0 (answer the root-wrapper question)
+Env:    ARTEL_REPO ARTEL_DIR ARTEL_VENV ARTEL_BIN ARTEL_PORT (dashboard port, default 8765) ARTEL_REINSTALL=1 ARTEL_ALLOW_ROOT=1|0|keep (keep skips root setup) ARTEL_NATIVE=auto|1|0
 USAGE
 }
 
@@ -190,6 +190,9 @@ cleanup_stage() { local d; for d in $STAGED; do case "$d" in *.new-$$) [ ! -e "$
 
 reinstall_prepare() {
   local why=""
+  if [ -d "$DIR/.git/worktrees" ] && [ -n "$(ls -A "$DIR/.git/worktrees")" ]; then
+    die "linked git worktrees depend on $DIR; use a separate ARTEL_DIR and ARTEL_VENV"
+  fi
   TS="$(date +%Y%m%d-%H%M%S)"
   refuse_path "app directory" "$DIR"
   refuse_path "virtual environment" "$VENV"
@@ -288,7 +291,8 @@ ask_root() {  # default NO; ARTEL_ALLOW_ROOT=1 answers yes, =0 no; without a ter
 root_remove() {
   root_installed || return 0
   step "Removing the root wrapper"
-  if [ -e /etc/apparmor.d/artel-bwrap ]; then
+  # Only the system wrapper owns the system profile. A private/test install must never unload it.
+  if [ "$ROOT_WRAPPER" = /usr/local/sbin/artel-root ] && [ -e /etc/apparmor.d/artel-bwrap ]; then
     have apparmor_parser && $SUDO apparmor_parser -R /etc/apparmor.d/artel-bwrap 2>/dev/null || true
     $SUDO rm -f /etc/apparmor.d/artel-bwrap
   fi
@@ -313,6 +317,7 @@ root_conf() {
 }
 
 root_setup() {
+  [ "${ARTEL_ALLOW_ROOT:-}" != keep ] || return 0
   [ "$OS" = Linux ] || return 0
   local src="$DIR/artel/data/artel-root.sh" tpl="$DIR/artel/data/artel-sudoers.tpl" user tmp
   [ -f "$src" ] && [ -f "$tpl" ] || { note "root wrapper files missing in $DIR; skipped"; return 0; }
@@ -388,7 +393,8 @@ fi
 
 step "Arteliq → $DIR"
 if [ "$REINSTALL" != 1 ] && [ -d "$DIR/.git" ]; then
-  git -C "$DIR" pull --ff-only --quiet && note "updated to $(git -C "$DIR" rev-parse --short HEAD)"
+  git -C "$DIR" pull --ff-only --quiet || die "cannot fast-forward $DIR"
+  note "updated to $(git -C "$DIR" rev-parse --short HEAD)"
 else
   mkdir -p "$(dirname "$DIR")"
   git clone --quiet "$REPO" "$SRC"
@@ -417,10 +423,22 @@ else
   "$VBUILD/bin/python" -m pip install --quiet --upgrade pip
   "$VBUILD/bin/python" -m pip install --quiet -e "$SRC[dev]"  # [dev] = pytest: the updater checks a new version before installing it
 fi
+ENTRY=arteliq
+case "${ARTEL_NATIVE:-auto}" in
+  auto) if [ "$OS" = Linux ] && [ "${ARTEL_INSTALL_NODEPS:-}" != 1 ] && have cargo; then ENTRY=arteliq-fast; fi ;;
+  1) [ "$OS" = Linux ] && have cargo || die "ARTEL_NATIVE=1 requires Linux and Cargo"; ENTRY=arteliq-fast ;;
+  0) ;;
+  *) die "ARTEL_NATIVE must be auto, 0 or 1" ;;
+esac
+if [ "$ENTRY" = arteliq-fast ]; then
+  step "Building Arteliq native launcher and core"
+  printf '%s\n' "$PORT" > "$VBUILD/bin/arteliq.port"
+  "$VBUILD/bin/python" -I "$SRC/artel/native_install.py" || die "native build failed"
+fi
 [ "$REINSTALL" != 1 ] || reinstall_commit
 root_setup
 mkdir -p "$BIN"
-ln -sf "$VENV/bin/arteliq" "$BIN/arteliq"
+ln -sf "$VENV/bin/$ENTRY" "$BIN/arteliq"
 ln -sf "$VENV/bin/artel" "$BIN/artel"  # alias
 case ":$PATH:" in *":$BIN:"*) ;; *)
   for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
@@ -442,7 +460,7 @@ if [ "$SERVICE" = 1 ]; then
 [Unit]
 Description=Arteliq dashboard
 [Service]
-ExecStart=$VENV/bin/artel web --port $PORT
+ExecStart=$VENV/bin/$ENTRY web --port $PORT
 Restart=on-failure
 Environment=PATH=$BIN:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 [Install]
@@ -487,7 +505,7 @@ note "Codex / Claude Code: по необходимости — «Провайд�
 note "обновление: кнопка в дашборде или arteliq update"
 if [ "$START" = 1 ] && [ -t 1 ]; then
   (sleep 2; { have xdg-open && xdg-open "$url"; } || { have open && open "$url"; } || true) >/dev/null 2>&1 &
-  exec "$VENV/bin/artel" web --port "$PORT"
+  exec "$VENV/bin/$ENTRY" web --port "$PORT"
 fi
 }
 

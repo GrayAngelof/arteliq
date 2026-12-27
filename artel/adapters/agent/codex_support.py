@@ -23,7 +23,7 @@ DEFAULTS = {"binary": "codex", "model": None, "sandbox": "workspace-write", "max
 # Signs that Codex's own sandbox could not even start a command (not that the command failed)
 SANDBOX_BROKEN = re.compile(r"bwrap: |landlock|Failed RTM_NEWADDR|setting up uid map|unshare.*Operation not permitted|"
                             r"Sandbox(?:ing)? (?:is )?not supported|seccomp", re.I)
-_sandbox_mode: dict = {}  # (binary, home) -> "sandbox" | "sandbox+network" | "none", decided once per process
+_sandbox_mode: dict = {}  # sandbox_key -> "sandbox" | "sandbox+network" | "none", decided once per process
 _catalog_cache: dict = {}
 
 
@@ -76,28 +76,79 @@ def _toml(value) -> str:
     return json.dumps(value)  # JSON strings and arrays of strings are valid TOML
 
 
+def sandbox_key(cc: dict) -> tuple:
+    return (cc.get("binary"), cc.get("home"), os.environ.get("CODEX_HOME"), cc.get("sandbox"),
+            cc.get("network", True), cc.get("sandbox_fallback", True))
+
+
+def _sandbox_command(binary, command, network, env, timeout):
+    cfg = ["-c", 'sandbox_mode="workspace-write"']
+    if network:
+        cfg += ["-c", "sandbox_workspace_write.network_access=true"]
+    with tempfile.TemporaryDirectory() as tmp:
+        return subprocess.run([binary, "sandbox", *cfg, "--", *command], cwd=tmp, capture_output=True,
+                              text=True, timeout=timeout, env=env, encoding="utf-8", errors="replace")
+
+
+# Constant, isolated probe. Never interpolate the user request into a command.
+_LOOPBACK = """import socket
+try:
+    with socket.socket() as server:
+        server.settimeout(1)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        with socket.create_connection(server.getsockname(), timeout=1), server.accept()[0]:
+            print("loopback-ok")
+except PermissionError:
+    print("loopback-denied")
+"""
+
+
+def loopback_capability(cc: dict, config: dict) -> str:
+    """Only test the worker's permitted mode. A broken probe is not proof of a blocked socket."""
+    from ...tools import resolve
+
+    if cc.get("sandbox") != "workspace-write" or cc.get("extra_args"):
+        return "unknown"
+    binary = resolve(cc["binary"])
+    if not binary:
+        return "unknown"
+    try:
+        result = _sandbox_command(binary, [sys.executable, "-I", "-S", "-c", _LOOPBACK],
+                                  cc.get("network", True), codex_env(cc, config), 5)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    if result.returncode:
+        return "unknown"
+    return {"loopback-ok": "available", "loopback-denied": "denied"}.get(result.stdout.strip(), "unknown")
+
+
 def sandbox_mode(cc: dict, refresh: bool = False, config: dict | None = None) -> str:
     """How Codex's own sandbox can run on this machine, probed once with `codex sandbox -- true`:
     "sandbox" (as configured), "sandbox+network" (works only with network on — e.g. bubblewrap may not set up a
     loopback in a new network namespace), or "none" (unusable; Arteliq's grants and command policy still apply)."""
     from ...tools import resolve
 
-    key = (cc.get("binary"), cc.get("home"))
+    key = sandbox_key(cc)
     if key in _sandbox_mode and not refresh:
         return _sandbox_mode[key]
     binary = resolve(cc.get("binary", "codex"))
     if not binary or cc.get("sandbox") != "workspace-write":
         _sandbox_mode[key] = "sandbox"
         return "sandbox"
+    mode, why = _probe_workspace(binary, cc, config)
+    _sandbox_mode[key] = mode
+    _sandbox_mode[(key, "why")] = why
+    return mode
+
+
+def _probe_workspace(binary, cc, config):
     probe_cmd = (["cmd", "/c", "echo ok> probe && type probe"] if sys.platform == "win32"
                  else ["sh", "-c", "echo ok > probe && cat probe"])
 
     def works(network: bool) -> tuple[bool, str]:
-        cfg = ["-c", 'sandbox_mode="workspace-write"'] + (["-c", "sandbox_workspace_write.network_access=true"] if network else [])
         try:
-            with tempfile.TemporaryDirectory() as tmp:
-                p = subprocess.run([binary, "sandbox", *cfg, "--", *probe_cmd], cwd=tmp, capture_output=True,
-                                   text=True, timeout=60, env=codex_env(cc, config), encoding="utf-8", errors="replace")
+            p = _sandbox_command(binary, probe_cmd, network, codex_env(cc, config), 60)
         except (OSError, subprocess.SubprocessError) as e:
             return False, str(e)
         return p.returncode == 0 and "ok" in p.stdout and not SANDBOX_BROKEN.search(p.stderr), (p.stdout + p.stderr)[-300:]
@@ -109,13 +160,11 @@ def sandbox_mode(cc: dict, refresh: bool = False, config: dict | None = None) ->
         mode = "sandbox+network"
     else:
         mode = "none" if cc.get("sandbox_fallback", True) else "sandbox"
-    _sandbox_mode[key] = mode
-    _sandbox_mode[(key, "why")] = "" if ok else why
-    return mode
+    return mode, "" if ok else why
 
 
 def sandbox_note(cc: dict) -> str:
-    return _sandbox_mode.get(((cc.get("binary"), cc.get("home")), "why"), "")
+    return _sandbox_mode.get((sandbox_key(cc), "why"), "")
 
 
 def build_args(cc: dict, *, workspace: Path, shared: Path, role: str, bridge_url: str, bridge_token: str,

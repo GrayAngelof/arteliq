@@ -39,6 +39,10 @@ class IsolationError(RuntimeError):
     """A git operation of the isolation layer failed (the caller treats it like a failed run)."""
 
 
+class StaleReview(IsolationError):
+    """The candidate differs from the commit seen by the reviewer."""
+
+
 def isolation_enabled(config: dict) -> bool:
     return bool((config.get("isolation") or {}).get("worktrees"))
 
@@ -236,16 +240,23 @@ class Isolation:
         p = self._wt(task_id, "diff", "--name-only", MAIN, check=False)
         return sorted(p.stdout.split())
 
-    def accept(self, task_id: str) -> tuple[bool, list[str]]:
+    def revision(self, task_id: str) -> str:
+        with self.lock:
+            head = self._rev(self.branch(task_id))
+            if not head:
+                raise IsolationError(f"task branch {self.branch(task_id)} is missing")
+            return head
+
+    def accept(self, task_id: str, *, reviewed: str | None = None) -> tuple[bool, list[str]]:
         """Merge accepted work into shared/. Returns (merged, conflicting files)."""
         with self.lock:
             conflicts = self.integrate(task_id)
             if conflicts:
                 return False, conflicts
             old = self.sync_main()
-            new = self._rev(self.branch(task_id))
-            if not new:
-                raise IsolationError(f"task branch {self.branch(task_id)} is missing")
+            new = self.revision(task_id)
+            if reviewed is not None and new != reviewed:
+                raise StaleReview("candidate changed during review")
             if old != new:
                 if self._repo("merge-base", "--is-ancestor", old, new, check=False).returncode != 0:
                     return False, self.integrate(task_id) or ["(base moved; re-run)"]

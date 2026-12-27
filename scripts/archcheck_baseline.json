@@ -76,7 +76,6 @@
  "vendor:artel/doctor.py:codex": 6,
  "vendor:artel/doctor.py:llama": 5,
  "vendor:artel/embeddings.py:llama": 6,
- "vendor:artel/evolve/bench.py:claude": 1,
  "vendor:artel/netprobe.py:anthropic": 2,
  "vendor:artel/netprobe.py:deepseek": 1,
  "vendor:artel/netprobe.py:openai": 2,

@@ -29,15 +29,19 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Callable
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from ... import policy
 from ...agent import LoopDetector, Outcome, _short, execute_tool, journal_agent_event
+from ...budget import Budget
 from ...contracts._base import thaw
-from ...prompts import CONTINUATION
+from ...prompts import continuation_for
 from ...tooling import ToolContext, present_output
 from ...tools import StderrTail, group_popen_kwargs, terminate_tree
+from .codex_usage import Rollout, delta
 
 # The CLIs ship better versions of these; do not expose Arteliq's duplicates.
 NATIVE_DUPLICATES = {"bash", "read_file", "write_file", "edit_file", "list_files"}
@@ -178,6 +182,7 @@ class ToolBridge:
             fh.write(self.token)
         self.token_file = Path(path)
         self.token_arg = "@" + path
+        self.on_result: Callable | None = None
         self.calls = 0
         self.reader: StdoutReader | None = None  # the current attempt's stdout reader (set by run_agent)
         self.lock = threading.Lock()
@@ -234,6 +239,8 @@ class ToolBridge:
             journal_agent_event(self.project.log, "tool/call", actor=self.actor, task_id=task_id, tool=name, input=args,
                                     call_id=call_id, runtime=self.runtime)
             text, is_error = execute_tool(self.kernel, self.ctx, name, args)
+            if self.on_result and not self.ctx.terminal and self.on_result(name, args, text, is_error) == "warn":
+                text += "\nRepeated unchanged results. Check paths and available tools, then change approach."
             journal_agent_event(self.project.log, "tool/result", actor=self.actor, task_id=task_id, tool=name, call_id=call_id,
                                     is_error=is_error, output=text[:4000], runtime=self.runtime)
         return {"text": present_output(self.ctx, name, text), "is_error": is_error}
@@ -273,6 +280,10 @@ class Run:
         self.bridge: ToolBridge | None = None
         self.detector = LoopDetector()
         self.state: dict = {}          # the codec's own, per run
+        guard = kernel.get("budget")
+        self.monitor = guard if codec.NAME == "codex" and isinstance(guard, Budget) and guard.limit else None
+        self.thread_totals: dict = {}
+        self.partial_usage = False
         self.session: str | None = None
         self.prompt = first_user
         self.system_note = system
@@ -281,6 +292,9 @@ class Run:
         self.proc = None
         self.stopped = False           # the process was ended by Arteliq (loop, limit, policy, terminal tool)
         self.got_usage = False
+        self.turn_completed = False
+        self.invocation_id = uuid.uuid4().hex
+        self.close_reason = ""
         self.failed = False
         self.failure = ""
         self.blocked = ""
@@ -304,36 +318,60 @@ class Run:
                 step = True
                 continue
             i += 1
-            if ev.kind == "session":
-                self.session = ev.data["id"] or self.session
-                self.model = ev.data.get("model") or self.model
-            elif ev.kind == "usage":
-                self._usage(ev.data)
-            elif ev.kind == "end":
-                self.failed, self.failure = ev.data["is_error"], str(ev.data.get("detail") or "")
-            elif ev.kind == "error":
-                if ev.data.get("fatal"):
-                    self.failure = ev.data["message"]
-                    self.failed = bool(self.failure)
-                else:
-                    self.log("llm/error", error=ev.data["message"], runtime=self.codec.NAME)
-                    step = True
-            elif ev.kind == "command":
-                self._command(ev.data["command"])
-            elif ev.kind == "tool_call":
-                step = step or ev.data.get("phase") != "start"
-                self._tool_call(ev)
-            elif ev.kind == "tool_result":
-                self._tool_result(ev)
-            elif ev.kind == "text":
+            if self._event(ev):
                 step = True
         if step:
-            if self.ctx.run_id:
-                self.project.board.heartbeat(self.ctx.run_id, turns=self.out.turns,
-                                             tool_calls=self.out.tool_calls + self.bridge.calls)
-            if self.out.turns >= self.max_turns:
-                self.out.status, self.out.error = "turn_limit", f"{self.max_turns} turns"
+            self._heartbeat()
+            if (self.monitor and not self.ctx.terminal and not self.stopped
+                    and self.monitor.at_limit(self, self._pending_usage())):
+                self.close_reason = "budget"
+                self.out.status, self.out.error = "budget", f"token budget {self.monitor.limit} exhausted"
                 self.kill()
+
+    def _event(self, ev) -> bool:
+        """Return whether this event advanced the turn."""
+        if ev.kind == "session":
+            self.session = ev.data["id"] or self.session
+            self.model = ev.data.get("model") or self.model
+        elif ev.kind == "usage":
+            self._usage(ev.data)
+        elif ev.kind == "end":
+            self.failed, self.failure = ev.data["is_error"], str(ev.data.get("detail") or "")
+        elif ev.kind == "error":
+            return self._error(ev.data)
+        else:
+            return self._activity(ev)
+        return False
+
+    def _error(self, data) -> bool:
+        if data.get("turn_completed"):
+            self.turn_completed = True
+        if data.get("fatal"):
+            self.failure = data["message"]
+            self.failed = bool(self.failure)
+            return False
+        self.log("llm/error", error=data["message"], runtime=self.codec.NAME)
+        return True
+
+    def _activity(self, ev) -> bool:
+        if ev.kind == "command":
+            self._command(ev.data["command"])
+        elif ev.kind == "tool_call":
+            self._tool_call(ev)
+            return ev.data.get("phase") != "start"
+        elif ev.kind == "tool_result":
+            self._tool_result(ev)
+        return ev.kind == "text"
+
+    def _heartbeat(self) -> None:
+        if self.ctx.run_id:
+            self.project.board.heartbeat(self.ctx.run_id, turns=self.out.turns,
+                                         tool_calls=self.out.tool_calls + self.bridge.calls)
+        # A completed terminal call needs only its closing usage, not another turn.
+        if self.out.turns >= self.max_turns and not (self.ctx.terminal and self.codec.NAME == "codex"):
+            self.close_reason = "turn_limit"
+            self.out.status, self.out.error = "turn_limit", f"{self.max_turns} turns"
+            self.kill()
 
     def _response(self, group, fields: dict) -> None:
         out, codec = self.out, self.codec
@@ -355,6 +393,40 @@ class Run:
                 self._tool_call(e)
 
     def _usage(self, d) -> None:
+        if self.codec.NAME == "codex":
+            if self.got_usage:
+                return
+            self.turn_completed = True
+            if self.cc.get("usage_scope", "thread") != "turn":
+                d = delta(d, self.thread_totals.get(self.session, {}))
+                if d is None:
+                    self.log("llm/error", error="Codex usage regressed within thread", runtime="codex")
+                    return
+            self._remember(d)
+        self._book(d)
+        self.got_usage = True
+
+    def _remember(self, usage):
+        previous = self.thread_totals.setdefault(self.session, {})
+        for key in ("input_tokens", "output_tokens", "cached"):
+            previous[key] = previous.get(key, 0) + usage[key]
+
+    def admission(self):
+        return self.monitor.admission(self) if self.monitor else nullcontext()
+
+    def _pending_usage(self):
+        total = self.rollout.read(self.session)
+        return delta(total, self.thread_totals.get(self.session, {})) if total else None
+
+    def recover_usage(self):
+        if self.codec.NAME == "codex" and not self.got_usage:
+            remaining = self._pending_usage()
+            if remaining and any(remaining.values()):
+                self._remember(remaining)
+                self._book(remaining)
+                self.partial_usage = True  # no reliable end marker, even with a checkpoint
+
+    def _book(self, d):
         out = self.out
         tin, tout, cost = int(d["input_tokens"]), int(d["output_tokens"]), float(d.get("cost_usd") or 0.0)
         out.usage["input_tokens"] += tin
@@ -362,8 +434,23 @@ class Run:
         cached = int(d.get("cached") or 0)
         out.usage["cached"] = out.usage.get("cached", 0) + cached
         out.cost_usd += cost
-        self.got_usage = True
-        self.project.add_usage(tin, tout, cost_usd=cost, cached=cached)
+        def record():
+            self.project.add_usage(tin, tout, cost_usd=cost, cached=cached)
+
+        if self.monitor:
+            self.monitor.settle(self, record)
+        else:
+            record()
+
+    def observe_result(self, name, inp, text, failed):
+        stage = self.detector.observe_result(name, inp, text, failed)
+        if stage:
+            self.log("agent/loop", loop_kind="tool", stage=stage, details={"tool": name, "input": _short(inp)})
+            if stage == "stop":
+                self.close_reason = "loop"
+                self.out.status, self.out.error = "stalled", f"loop: unchanged tool results ({name})"
+                self.kill()
+        return stage
 
     def _observe(self, name: str, inp: dict) -> None:
         verdict = self.detector.observe_tool(name, inp)
@@ -411,8 +498,8 @@ class Run:
             # the command never ran: the CLI's sandbox itself failed. Stop now, before the worker gives up on its tools.
             self.ctx.state[BROKEN_KEY] = d["sandbox_broken"]
             self.kill()
-        elif late:
-            self._observe(name, inp)
+        elif late or name == "apply_patch":
+            self.observe_result(name, inp, text, d["is_error"])
 
     def _command(self, cmd: str) -> None:
         # a CLI without a pre-exec hook: stop the process as soon as a disallowed command starts
@@ -430,12 +517,41 @@ class Run:
         self.kill()
 
 
+def _expire(run: Run, proc, reason: str) -> None:
+    # The reader may see EOF while terminate_tree is still waiting for the child.
+    if proc.poll() is None:
+        run.close_reason = reason
+        terminate_tree(proc, reason == "timeout")
+
+
+def _attempt_reason(run, returncode):
+    if run.close_reason:
+        return run.close_reason
+    if run.failed or returncode not in run.codec.OK_EXIT:
+        return "error"
+    return "terminal" if run.ctx.terminal else "eof"
+
+
+def _record_attempt(run: Run, attempt: int, before: dict, started: float, returncode: int) -> None:
+    """Delta only: agent/end remains the single billable aggregate for consumers."""
+    if run.codec.NAME != "codex":
+        return
+    reason = _attempt_reason(run, returncode)
+    usage = {k: v - before.get(k, 0) for k, v in run.out.usage.items()}
+    run.log("agent/attempt", runtime=run.codec.NAME, role=run.role, invocation_id=run.invocation_id,
+            attempt=attempt + 1, resumed=bool(attempt and run.session), duration_s=round(time.monotonic() - started, 3),
+            returncode=returncode, reason=reason, usage=usage, usage_missing=not run.got_usage,
+            usage_source="rollout_partial" if run.partial_usage else ("cli" if run.got_usage else "missing"),
+            turn_completed=run.turn_completed or run.got_usage)
+
+
 def _read(run: Run, reader: StdoutReader, proc, grace_s: float | None) -> threading.Timer | None:
     """The stdout line loop. Returns the grace timer when one was started (the caller cancels it)."""
     grace: threading.Timer | None = None
     ctx, codec = run.ctx, run.codec
     for line in reader.lines():
         if run.stop_event is not None and run.stop_event.is_set():
+            run.close_reason = "stopped"
             run.kill()
         try:
             events = codec.parse(line)
@@ -444,16 +560,150 @@ def _read(run: Run, reader: StdoutReader, proc, grace_s: float | None) -> thread
             events = []
         run.consume(events)
         if grace_s is not None and ctx.terminal and not run.stopped:
-            # the run is finished as soon as Arteliq accepted a terminal tool; do not let the CLI continue. Its closing
-            # usage event follows shortly: keep reading until it arrives or the grace passes, but stop at once if the
-            # CLI starts anything new.
-            if any(e.kind == "usage" or e.data.get("phase") == "start" for e in events) or \
-                    (grace is not None and not grace.is_alive()):
-                run.stopped = terminate_tree(proc)
-            elif grace is None:
-                grace = threading.Timer(grace_s, terminate_tree, (proc,))
-                grace.start()
+            grace = _closing(run, events, proc, grace, grace_s)
     return grace
+
+
+def _closing(run, events, proc, grace, grace_s):
+    """Drain only the closing usage. Stop immediately on a fresh action."""
+    closing = run.turn_completed or any(e.kind == "usage" for e in events)
+    action = any(e.data.get("phase") == "start" for e in events)
+    if closing or action:
+        if not closing:
+            run.close_reason = "new_action"
+        run.stopped = terminate_tree(proc)
+    elif grace is None:
+        grace = threading.Timer(grace_s, _expire, (run, proc, "grace"))
+        grace.start()
+    return grace
+
+
+def _prepare(run, system, first_user):
+    codec, cc = run.codec, run.cc
+    actor, role, purpose, task_id, project = run.actor, run.role, run.purpose, run.task_id, run.project
+    plan = codec.prepare(run)
+    for d in plan.get("mkdirs", ()):
+        d.mkdir(parents=True, exist_ok=True)
+    for path, text in plan.get("files", {}).items():  # may hold secrets: readable by the owner only
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    note = codec.note(run)
+    run.system_note = system + note
+    run.prompt = codec.first_prompt(system, note, first_user)
+    run.model = codec.model_seen(cc)
+    info = codec.start_info(run)
+    journal_agent_event(project.log, "agent/start", actor=actor, role=role, purpose=purpose, task_id=task_id, model=info["model"],
+                       invocation_id=run.invocation_id, effort=info["effort"],
+                       system=system + note, user=first_user, tools=info["tools"],
+                       runtime=codec.NAME)
+    return plan
+
+
+def _execute(run, attempt):
+    out, codec, cc, bridge = run.out, run.codec, run.cc, run.bridge
+    started = time.monotonic()
+    before = dict(out.usage)
+    run.close_reason = ""
+    run.turn_completed = False
+    launch = codec.launch(run)
+    if codec.NAME == "codex":
+        run.partial_usage = False
+        run.rollout = Rollout(launch["env"].get("CODEX_HOME") or Path.home() / ".codex", launch["cwd"])
+    for kind, fields in launch.get("journal", ()):
+        run.log(kind, **fields)
+    stdin = launch.get("stdin")
+    proc = run.proc = subprocess.Popen(
+        launch["args"], cwd=launch["cwd"], **({"stdin": subprocess.PIPE} if stdin is not None else {}),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=launch["env"], bufsize=1,
+        encoding="utf-8", errors="replace", **group_popen_kwargs())
+    err_tail = StderrTail(proc)
+    if stdin is not None:
+        proc.stdin.write(stdin)
+        proc.stdin.close()
+    killer = threading.Timer(float(cc["timeout_s"]), _expire, (run, proc, "timeout"))
+    killer.start()
+    run.pending, run.got_usage, run.failed, run.failure, run.blocked, run.stopped = {}, False, False, "", "", False
+    grace: threading.Timer | None = None
+    try:
+        bridge.reader = reader = StdoutReader(proc.stdout)
+        grace = _read(run, reader, proc, getattr(codec, "TERMINAL_GRACE_S", None))
+    finally:
+        killer.cancel()
+        if grace is not None:
+            grace.cancel()
+            run.stopped = True
+        if proc.poll() is None and sys.exc_info()[0] is not None:
+            terminate_tree(proc, True)  # leaving on an exception: never wait for a CLI that keeps running
+        proc.wait()
+        run.recover_usage()
+        _record_attempt(run, attempt, before, started, proc.returncode)
+    return err_tail.text()
+
+
+def _failed(run, stderr):
+    codec, proc, out = run.codec, run.proc, run.out
+    if run.failed or (proc.returncode not in codec.OK_EXIT and not (codec.TRACK_STOP and run.stopped)):
+        detail = run.failure or (stderr.strip() if codec.STRIP_STDERR else stderr)[-800:] or f"exit {proc.returncode}"
+        out.status, out.error = "error", f"{codec.LABEL} failed: {detail}"
+        run.log("llm/error", error=out.error, runtime=codec.NAME)
+        return True
+    return False
+
+
+def _resume(run, attempt, stderr):
+    codec, ctx, out, cc = run.codec, run.ctx, run.out, run.cc
+    if out.status == "budget":
+        return False
+    broken = ctx.state.pop(BROKEN_KEY, None)
+    if broken and not ctx.terminal:
+        fix = codec.sandbox_recover(cc, broken)
+        if fix.get("error"):
+            out.status, out.error = "error", fix["error"]
+            run.log("llm/error", error=out.error, runtime=codec.NAME)
+            return False
+        run.log(fix["journal"][0], **fix["journal"][1])
+        run.prompt = fix["prompt"]
+        return True
+    if ctx.terminal:
+        out.status, out.terminal = "terminal", ctx.terminal
+        return False
+    if out.status in ("turn_limit", "stopped") or out.error.startswith("loop"):
+        return False
+    if _failed(run, stderr):
+        return False
+    return _continue_session(run, attempt)
+
+
+def _continue_session(run, attempt):
+    codec, out = run.codec, run.out
+    if not run.session:
+        out.status, out.error = "error", codec.NO_SESSION
+        return False
+    run.log("agent/continuation", idle_turns=attempt + 1, runtime=codec.NAME)
+    run.prompt = (run.blocked + "\n\n" if run.blocked else "") + continuation_for(run.bridge.specs)
+    return True
+
+
+def _attempts(run):
+    stop_event, out, cc, project = run.stop_event, run.out, run.cc, run.project
+    budget = run.kernel.get("budget")
+    usage_missing = False
+    for attempt in range(1 + int(cc["max_resumes"])):
+        with run.admission():
+            if stop_event is not None and stop_event.is_set():
+                out.status = "stopped"
+                break
+            reason = budget(project) if budget else None
+            if reason:
+                out.status, out.error = "budget", reason
+                break
+            stderr = _execute(run, attempt)
+        usage_missing = usage_missing or not run.got_usage
+        if not _resume(run, attempt, stderr):
+            break
+    else:
+        out.status, out.error = "stalled", f"no terminal tool after {cc['max_resumes']} resumes"
+    return usage_missing
 
 
 def run_agent(codec, kernel, project, *, role: str, system: str, first_user: str, ctx: ToolContext, max_turns: int,
@@ -477,94 +727,18 @@ def run_agent(codec, kernel, project, *, role: str, system: str, first_user: str
               purpose=purpose, persona=persona, stop_event=stop_event, tool_names=tool_names, cc=cc, actor=actor)
     out = run.out
     run.bridge = bridge = ToolBridge(kernel, project, ctx, role, tool_names, actor, runtime=codec.NAME)
-    plan = codec.prepare(run)
-    for d in plan.get("mkdirs", ()):
-        d.mkdir(parents=True, exist_ok=True)
-    for path, text in plan.get("files", {}).items():  # may hold secrets: readable by the owner only
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
-            fh.write(text)
-    note = codec.note(run)
-    run.system_note = system + note
-    run.prompt = codec.first_prompt(system, note, first_user)
-    run.model = codec.model_seen(cc)
-    info = codec.start_info(run)
-    journal_agent_event(project.log, "agent/start", actor=actor, role=role, purpose=purpose, task_id=task_id, model=info["model"],
-                       effort=info["effort"], system=system + note, user=first_user, tools=info["tools"],
-                       runtime=codec.NAME)
-    budget = kernel.get("budget")
-    usage_missing = False
+    bridge.on_result = run.observe_result
+    plan = _prepare(run, system, first_user)
     try:
-        for attempt in range(1 + int(cc["max_resumes"])):
-            if stop_event is not None and stop_event.is_set():
-                out.status = "stopped"
-                break
-            reason = budget(project) if budget else None
-            if reason:
-                out.status, out.error = "budget", reason
-                break
-            launch = codec.launch(run)
-            for kind, fields in launch.get("journal", ()):
-                run.log(kind, **fields)
-            stdin = launch.get("stdin")
-            proc = run.proc = subprocess.Popen(
-                launch["args"], cwd=launch["cwd"], **({"stdin": subprocess.PIPE} if stdin is not None else {}),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=launch["env"], bufsize=1,
-                encoding="utf-8", errors="replace", **group_popen_kwargs())
-            err_tail = StderrTail(proc)
-            if stdin is not None:
-                proc.stdin.write(stdin)
-                proc.stdin.close()
-            killer = threading.Timer(float(cc["timeout_s"]), terminate_tree, (proc, True))
-            killer.start()
-            run.pending, run.got_usage, run.failed, run.failure, run.blocked, run.stopped = {}, False, False, "", "", False
-            grace: threading.Timer | None = None
-            try:
-                bridge.reader = reader = StdoutReader(proc.stdout)
-                grace = _read(run, reader, proc, getattr(codec, "TERMINAL_GRACE_S", None))
-            finally:
-                killer.cancel()
-                if grace is not None:
-                    grace.cancel()
-                    run.stopped = True
-                if proc.poll() is None and sys.exc_info()[0] is not None:
-                    terminate_tree(proc, True)  # leaving on an exception: never wait for a CLI that keeps running
-                proc.wait()
-            usage_missing = not run.got_usage  # the last attempt decides
-            stderr = err_tail.text()
-            broken = ctx.state.pop(BROKEN_KEY, None)
-            if broken and not ctx.terminal:
-                fix = codec.sandbox_recover(cc, broken)
-                if fix.get("error"):
-                    out.status, out.error = "error", fix["error"]
-                    journal_agent_event(project.log, "llm/error", actor=actor, task_id=task_id, error=out.error, runtime=codec.NAME)
-                    break
-                run.log(fix["journal"][0], **fix["journal"][1])
-                run.prompt = fix["prompt"]
-                continue
-            if ctx.terminal:
-                out.status, out.terminal = "terminal", ctx.terminal
-                break
-            if out.status in ("turn_limit", "stopped") or out.error.startswith("loop"):
-                break
-            if run.failed or (proc.returncode not in codec.OK_EXIT and not (codec.TRACK_STOP and run.stopped)):
-                detail = run.failure or (stderr.strip() if codec.STRIP_STDERR else stderr)[-800:] or f"exit {proc.returncode}"
-                out.status, out.error = "error", f"{codec.LABEL} failed: {detail}"
-                journal_agent_event(project.log, "llm/error", actor=actor, task_id=task_id, error=out.error, runtime=codec.NAME)
-                break
-            if not run.session:
-                out.status, out.error = "error", codec.NO_SESSION
-                break
-            run.log("agent/continuation", idle_turns=attempt + 1, runtime=codec.NAME)
-            run.prompt = (run.blocked + "\n\n" if run.blocked else "") + CONTINUATION
-        else:
-            out.status, out.error = "stalled", f"no terminal tool after {cc['max_resumes']} resumes"
+        usage_missing = _attempts(run)
     finally:
         bridge.close()
         for p in plan.get("cleanup", ()):
             p.unlink(missing_ok=True)
     out.tool_calls += bridge.calls
     journal_agent_event(project.log, "agent/end", actor=actor, role=role, purpose=purpose, task_id=task_id, status=out.status,
-                       terminal=out.name, turns=out.turns, tool_calls=out.tool_calls, usage=out.usage,
+                       invocation_id=run.invocation_id, terminal=out.name, usd_known=codec.NAME != "codex",
+                       turns=out.turns, tool_calls=out.tool_calls, usage=out.usage,
                        cost_usd=round(out.cost_usd, 4), error=out.error, runtime=codec.NAME, model=run.model,
                        **({"usage_missing": True} if usage_missing else {}))
     return out

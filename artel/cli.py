@@ -531,7 +531,7 @@ def _repo(args) -> Path:
 
 
 def _evolution(args):
-    from .evolve.engine import Evolution, Policy
+    from .evolve.engine import Evolution
     from .project import artel_home
 
     cfg = _cfg(args)
@@ -539,7 +539,7 @@ def _evolution(args):
         cfg = {**cfg, "evolve": {**(cfg.get("evolve") or {}), "runtimes": args.runtimes.split(",")}}
     repo = _repo(args)
     tasks = args.tasks.split(",") if getattr(args, "tasks", None) else None
-    return Evolution(repo, artel_home() / "evolution" / repo.name, cfg, cfg, tasks=tasks, policy=Policy(),
+    return Evolution(repo, artel_home() / "evolution" / repo.name, cfg, cfg, tasks=tasks,
                      parallel=getattr(args, "parallel_bench", 2) or 2)
 
 

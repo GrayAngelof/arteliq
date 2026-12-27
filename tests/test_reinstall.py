@@ -36,9 +36,12 @@ def box(tmp_path):
     (ah / "projects" / "x" / "project.json").write_bytes(b'{"goal": "keep me"}\n')
     env = {**os.environ, "HOME": str(home), "ARTEL_HOME": str(ah), "ARTEL_REPO": str(src),
            "ARTEL_DIR": str(ah / "app"), "ARTEL_VENV": str(ah / "venv"), "ARTEL_BIN": str(home / "bin"),
+           "ARTEL_ROOT_WRAPPER": str(tmp_path / "artel-root"), "ARTEL_ROOT_SUDOERS": str(tmp_path / "sudoers-artel"),
+           "ARTEL_ROOT_CONF": str(tmp_path / "artel-root.conf"), "ARTEL_SUDO": "",
            "ARTEL_INSTALL_NODEPS": "1", "NO_COLOR": "1",
            "ARTEL_PYTHON": sys.executable}  # the interpreter that has the dependencies (httpx, yaml)
     env.pop("ARTEL_REINSTALL", None)
+    env.pop("ARTEL_ALLOW_ROOT", None)
     return tmp_path, ah, env
 
 
@@ -313,3 +316,19 @@ def test_installer_reports_a_busy_port_and_names_the_remedy(box):
     assert out.returncode == 0, out.stdout + out.stderr
     assert f"порт {port} занят" in out.stdout and "arteliq web --port" in out.stdout
     assert f"http://127.0.0.1:{port}" not in out.stdout
+
+
+@posix_only
+def test_preserve_wrapper_and_refuse_linked_worktrees(box):
+    directory, ah, env = box
+    wrapper = Path(env["ARTEL_ROOT_WRAPPER"])
+    wrapper.write_text("untouched")
+    env["ARTEL_ALLOW_ROOT"] = "keep"
+    result = run_sh(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert wrapper.read_text() == "untouched"
+    linked = directory / "linked"
+    g(ah / "app", "worktree", "add", "--detach", str(linked))
+    result = run_sh(env, "--reinstall")
+    assert result.returncode and "linked git worktrees" in result.stdout + result.stderr
+    assert g(linked, "rev-parse", "HEAD") == g(ah / "app", "rev-parse", "HEAD")

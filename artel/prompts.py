@@ -89,6 +89,18 @@ Before submitting, audit the current state against each criterion with real comm
 partial progress or a plausible-sounding answer. If you were about to ask a question, make a reasonable assumption,
 note it in a task comment, and continue. If you believe you are blocked, prove it with evidence via task_block."""
 
+
+def continuation_for(specs) -> str:
+    """Resume with only the terminal tools exposed for this invocation."""
+    names = [s.name for s in specs if s.terminal]
+    if set(names) == {"task_submit", "task_block"} and any(s.name == "task_comment" for s in specs):
+        return CONTINUATION
+    reminder = "[continuation] Your role is unfinished. Reuse verified results and check only missing evidence."
+    if names:
+        return f"{reminder} Finish by calling {' or '.join(names)} with your decision and required fields."
+    return reminder + " Follow your role instructions using only the available tools."
+
+
 REVIEWER = f"""You are an independent reviewer. A worker submitted a task as complete. Decide whether every
 acceptance criterion is actually met.
 

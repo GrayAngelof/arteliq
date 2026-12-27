@@ -22,6 +22,7 @@ The champion never edits itself in place: candidates live on branches until meas
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -104,30 +105,88 @@ class Policy:
     cost_tolerance: float = 0.15        # at equal quality, accept if cost drops by at least this fraction
     max_cost_increase: float = 0.5      # reject quality gains that cost more than +50%
 
+    adopt_cost_increase: float = 0.25
+    max_token_increase: float = 0.50
+    max_time_increase: float = 0.50
+
+    def __post_init__(self):
+        for value in (self.max_token_increase, self.max_time_increase):
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("resource limits must be finite and non-negative")
+
+    @staticmethod
+    def _ratio(before: float, after: float, key: str) -> float:
+        if not all(isinstance(v, (float, int)) and math.isfinite(v) and v >= 0 for v in (before, after)):
+            raise ValueError(f"invalid {key} measurement")
+        if not before or (not after and key != "cost_usd"):
+            raise ValueError(f"missing or incompatible {key} measurement")
+        return after / before - 1
+
+    def _limits(self, base, candidate, adoption):
+        limits = {"tokens": self.max_token_increase, "duration_mean_s": self.max_time_increase}
+        if base.get("usd_known", True) and candidate.get("usd_known", True):
+            limits["cost_usd"] = self.adopt_cost_increase if adoption else self.max_cost_increase
+        return limits
+
+    def resources(self, base: dict, candidate: dict, *, adoption: bool = False) -> tuple[float, str]:
+        """Apply independent ceilings. Unknown dollar costs never imply a saving."""
+        if base.get("usage_missing") or candidate.get("usage_missing"):
+            return 0.0, "incomplete usage: remeasure before selection"
+        limits = self._limits(base, candidate, adoption)
+        ratios = {}
+        for key, limit in limits.items():
+            before, after = base.get(key, 0), candidate.get(key, 0)
+            if before == after == 0:
+                continue
+            try:
+                ratios[key] = self._ratio(before, after, key)
+            except ValueError as exc:
+                return 0.0, str(exc)
+            if ratios[key] > limit:
+                return ratios[key], f"{key} {ratios[key]:+.0%} over the +{limit:.0%} allowance"
+        if not ratios:
+            return 0.0, "no comparable resource measurements"
+        return ratios.get("cost_usd", ratios.get("tokens", ratios.get("duration_mean_s", 0.0))), ""
+
+    @staticmethod
+    def _unit(base: dict, candidate: dict) -> str:
+        if base.get("cost_usd") and all(s.get("usd_known", True) for s in (base, candidate)):
+            return "cost"
+        return "tokens" if base.get("tokens") else "time"
+
+    def compare_resources(self, cmp, *, adoption=False):
+        for task, before, after in cmp.get("resource_pairs", ()):
+            ratio, problem = self.resources(before, after, adoption=adoption)
+            if problem:
+                return ratio, f"{task}: {problem}"
+        return self.resources(cmp["base"], cmp["candidate"], adoption=adoption)
+
     def decide(self, cmp: dict, tests: dict) -> Decision:
         if not tests.get("ok"):
             return Decision(False, f"tests fail: {tests.get('summary', '')}", -1)
         b, c, d = cmp["base"], cmp["candidate"], cmp["delta"]
         if cmp["regressed"]:
             return Decision(False, f"regressed tasks: {', '.join(cmp['regressed'])}", -1)
-        cost_ratio = (c["cost_usd"] / b["cost_usd"] - 1) if b["cost_usd"] else 0.0
+        cost_ratio, problem = self.compare_resources(cmp)
+        if problem:
+            return Decision(False, problem, -1)
+        return self._score(b, c, d, cost_ratio)
+
+    def _score(self, b, c, d, cost_ratio):
         quality = d["pass_rate"] * 10 + d["partial_mean"]
         score = quality - max(cost_ratio, 0) * 0.5 - d["rejections"] * 0.05 - d["stalls"] * 0.1
         if d["pass_rate"] > self.min_pass_gain or d["partial_mean"] > 0:
-            if cost_ratio > self.max_cost_increase:
-                return Decision(False, f"quality +{d['pass_rate']:+.2f} but cost {cost_ratio:+.0%}", score)
             return Decision(True, f"quality up: pass {d['pass_rate']:+.2f}, partial {d['partial_mean']:+.3f}, "
-                                  f"cost {cost_ratio:+.0%}", score)
-        if d["pass_rate"] == 0 and d["partial_mean"] == 0 and cost_ratio <= -self.cost_tolerance:
-            return Decision(True, f"same quality, cost {cost_ratio:+.0%}", score + 0.5)
-        if d["pass_rate"] == 0 and d["partial_mean"] == 0 and (d["rejections"] < 0 or d["stalls"] < 0) \
+                                  f"{self._unit(b, c)} {cost_ratio:+.0%}", score)
+        same = d["pass_rate"] == d["partial_mean"] == 0
+        if same and cost_ratio <= -self.cost_tolerance:
+            return Decision(True, f"same quality, {self._unit(b, c)} {cost_ratio:+.0%}", score + 0.5)
+        if same and (d["rejections"] < 0 or d["stalls"] < 0) \
                 and cost_ratio <= 0.05:
             return Decision(True, f"same quality, fewer rejections/stalls ({d['rejections']:+}/{d['stalls']:+})",
                             score + 0.2)
         return Decision(False, f"no measurable gain (pass {d['pass_rate']:+.2f}, partial {d['partial_mean']:+.3f}, "
-                               f"cost {cost_ratio:+.0%})", score)
-
-    adopt_cost_increase: float = 0.25   # a planned feature may cost at most +25% on the benchmark
+                               f"{self._unit(b, c)} {cost_ratio:+.0%})", score)
 
     def adopt(self, cmp: dict, tests: dict, regressed: list) -> Decision:
         """Planned (roadmap) features are not a contest: adopt when tests pass and nothing got worse.
@@ -137,11 +196,11 @@ class Policy:
         if regressed:
             return Decision(False, f"breaks tasks: {', '.join(regressed)}", -1)
         b, c = cmp["base"], cmp["candidate"]
-        cost_ratio = (c["cost_usd"] / b["cost_usd"] - 1) if b["cost_usd"] else 0.0
-        if cost_ratio > self.adopt_cost_increase:
-            return Decision(False, f"cost {cost_ratio:+.0%} over the +{self.adopt_cost_increase:.0%} allowance", -1)
+        cost_ratio, problem = self.compare_resources(cmp, adoption=True)
+        if problem:
+            return Decision(False, problem, -1)
         return Decision(True, f"adopted: tests pass, no regression (pass {cmp['delta']['pass_rate']:+.2f}, "
-                              f"cost {cost_ratio:+.0%})", 0)
+                              f"{self._unit(b, c)} {cost_ratio:+.0%})", 0)
 
 
 @dataclass
@@ -182,19 +241,24 @@ class Evolution:
         self.config = config                      # config for implementing / proposing (the champion's team)
         self.bench_config = bench_config          # config the benchmark runs with (candidate's team)
         self.tasks = tasks
-        self.policy = policy or Policy()
+        evolve = config.get("evolve") or {}
+        limits = evolve.get("policy") or {}
+        self.policy = policy or Policy(**limits)
         self.parallel = parallel
         self.implement_fn = implement_fn or self._implement
         self.bench_fn = bench_fn or self._bench
         self.agent_fn = agent_fn or self._agent
         # Subscriptions evolution may run on, in order of preference (e.g. [claude_code, codex]). Empty: the
         # configured runtime only, and a provider limit pauses the generation.
-        self.runtimes = list(runtimes if runtimes is not None else (config.get("evolve") or {}).get("runtimes") or [])
+        self.runtimes = list(runtimes if runtimes is not None else evolve.get("runtimes") or [])
         import threading
 
         self._git_lock = threading.RLock()  # worktree add/remove and commits touch shared repo state
         self._rt_lock = threading.RLock()   # runtime limits are shared by parallel candidates
         self._base_lock = threading.Lock()  # one baseline measurement per (commit, runtime) at a time
+        self._load_state()
+
+    def _load_state(self):
         state = self.home / "state.json"
         if not self.ledger_path.exists():
             self.restore_journal()
@@ -337,11 +401,16 @@ class Evolution:
         return f"{sha}@{runtime}" if runtime else sha
 
     def baseline(self, sha: str, runtime: str | None = None) -> dict:
+        from .integrity import anchored
+
+        return anchored(self.home, self._measurement(sha, runtime))
+
+    def _measurement(self, sha: str, runtime: str | None = None) -> dict:
         """The champion's benchmark on ``runtime`` (cached per commit and runtime). A candidate is only ever compared
         with the baseline measured on the runtime it was benchmarked on."""
         with self._base_lock:
             cache = self.home / "baseline" / f"{self._baseline_name(sha, runtime)}.json"
-            if cache.exists():
+            if cache.exists() and self._valid_cache(cache, runtime):
                 return json.loads(cache.read_text(encoding="utf-8"))
             reuse = self._equivalent_baseline(sha, runtime)
             if reuse:
@@ -359,13 +428,26 @@ class Evolution:
         self.record(kind="baseline", commit=sha, runtime=runtime, summary=suite["summary"])
         return suite
 
+    def _valid_cache(self, path: Path, runtime: str | None) -> bool:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["summary"].get("usage_missing"):
+            return False
+        if self.bench_fn != self._bench:
+            return True
+        cfg = self._cfg_for(self.bench_config, runtime)
+        tasks = bench_mod.load_tasks(only=self.tasks or None)
+        hashes = {t["id"]: bench_mod.task_digest(t) for t in tasks}
+        return (data.get("mode_hash") == bench_mod.mode_digest(cfg)
+                and len(data["results"]) == len(hashes)
+                and {r["id"]: r.get("task_hash") for r in data["results"]} == hashes)
+
     NON_CODE = ("roadmap.yaml", "studied.yaml", "docs/")
 
     def _equivalent_baseline(self, sha: str, runtime: str | None = None) -> Path | None:
         """A cached baseline, on the same runtime, of a commit that differs from ``sha`` only in non-code files."""
         for f in sorted((self.home / "baseline").glob("*.json"), key=lambda p: -p.stat().st_mtime):
             commit, _, rt = f.stem.partition("@")
-            if (rt or None) != runtime:
+            if (rt or None) != runtime or not self._valid_cache(f, runtime):
                 continue
             d = subprocess.run(["git", "diff", "--name-only", commit, sha], cwd=self.repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if d.returncode == 0 and all(c.startswith(self.NON_CODE) for c in d.stdout.splitlines() if c):
@@ -673,6 +755,7 @@ class Evolution:
         if not ids:
             return suite
         rows = [r for r in suite["results"] if r["id"] in ids]
+        bench_mod.validate_ids([r["id"] for r in rows], ids)
         return {**suite, "results": rows, "summary": bench_mod.summarize(rows)}
 
     def _spent(self, entries: list) -> float:
@@ -918,6 +1001,36 @@ class Evolution:
         """Roadmap items are adopted, not ranked. All tested candidates are integrated on one branch and measured
         once; on a confirmed regression the culprits are found on the regressed tasks only, sent back to their
         team with the failing checks, re-measured, and adopted when fixed. Nothing is dropped silently."""
+        self._repair_tests(results, repairs, budget_left)
+        adopted: list = []
+        pending = [e for e in results if e.get("stage") == "tested"]
+        stack_entry = None
+        for round_no in range(repairs + 1):
+            if not pending or budget_left() <= 0:
+                break
+            self._phase(f"integrating {len(adopted + pending)} items, tests after each merge (round {round_no})")
+            wt, included, excluded = self._integrate(gen, champ, adopted + pending, f"r{round_no}")
+            new = self._included(included, excluded, pending, adopted)
+            base, cmp, regressed, rt, d, stack_entry = self._measure_stack(gen, champ, round_no, wt, included, excluded)
+            if d.accepted:
+                self._accept_stack(adopted, new, d, cmp, rt)
+                break
+            self._current_base = base
+            self._phase(f"finding which item causes: {d.reason}")
+            culprits = self._culprits(gen, new, regressed, cmp, round_no, champ)
+            self._retain(new, culprits, adopted, d)
+            pending = self._retry_stack(culprits, d, round_no, repairs)
+        if not adopted:
+            return [], stack_entry
+        return self._finalize(gen, champ, adopted, stack_entry, budget_left)
+
+    @staticmethod
+    def _accept_stack(adopted, new, d, cmp, rt):
+        for e in new:
+            e.update(accepted=True, reason=d.reason, stage="adopted", delta=cmp["delta"], runtime=rt)
+        adopted.extend(new)
+
+    def _repair_tests(self, results, repairs, budget_left):
         for e in results:  # failing tests are a reason to fix, not to drop
             for _ in range(repairs):
                 if e.get("stage") != "tests" or budget_left() <= 0:
@@ -926,91 +1039,103 @@ class Evolution:
                     e.update(stage="tested", reason="", tests={"ok": True, "summary": e["repairs"][-1]["tests"]})
             if e.get("stage") == "tests":
                 e.update(stage="blocked", reason=f"{e.get('reason', '')}; still failing after {repairs} repair rounds")
-        tested = [e for e in results if e.get("stage") == "tested"]
-        adopted: list = []
-        pending = list(tested)
-        stack_entry = None
-        for round_no in range(repairs + 1):
-            if not pending or budget_left() <= 0:
-                break
-            self._phase(f"integrating {len(adopted + pending)} items, tests after each merge (round {round_no})")
-            wt, included, excluded = self._integrate(gen, champ, adopted + pending, f"r{round_no}")
-            for e, why in excluded.items():
-                ent = next(x for x in pending + adopted if x["branch"] == e)
-                ent.update(accepted=False, reason=why, stage="integrate")
-                if ent in pending:
-                    pending.remove(ent)
-                if ent in adopted:
-                    adopted.remove(ent)
-            new = [e for e in pending if e["branch"] in included]
-            try:
-                self._phase(f"benchmarking the integration of {len(included)} items (round {round_no})")
 
-                def measure(rt, wt=wt, label=f"g{gen}-adopt-r{round_no}"):
-                    b = self.baseline(champ, rt)
-                    c = bench_mod.compare(b, self._bench_call(wt, label, runtime=rt))
-                    return b, c, self._confirm(wt, c, label, rt), rt
+    @staticmethod
+    def _included(included, excluded, pending, adopted):
+        for e, why in excluded.items():
+            ent = next(x for x in pending + adopted if x["branch"] == e)
+            ent.update(accepted=False, reason=why, stage="integrate")
+            if ent in pending:
+                pending.remove(ent)
+            if ent in adopted:
+                adopted.remove(ent)
+        return [e for e in pending if e["branch"] in included]
 
-                base, cmp, regressed, rt = self._switching("bench", measure)
-                d = self.policy.adopt(cmp, {"ok": True}, regressed)
-            finally:
-                self._remove_worktree(wt)
-            stack_entry = {"kind": "stack", "generation": gen, "branch": f"evolve/g{gen}-adopt", "parent": champ,
-                           "included": included, "excluded": excluded, "round": round_no, "accepted": d.accepted,
-                           "reason": d.reason, "delta": cmp["delta"], "per_task": cmp["per_task"],
-                           "summary": cmp["candidate"], "regressed": regressed, "runtime": rt,
-                           "hypothesis": {"title": f"adoption round {round_no} of generation {gen}", "source": "stack"}}
-            self.record(**stack_entry)
-            if d.accepted:
-                for e in new:
-                    e.update(accepted=True, reason=d.reason, stage="adopted", delta=cmp["delta"], runtime=rt)
-                adopted += new
-                pending = []
-                break
-            self._current_base = base
-            self._phase(f"finding which item causes: {d.reason}")
-            culprits = self._culprits(gen, new, regressed, cmp, round_no, champ)
-            if not culprits and len(new) > 1:
-                # every item is fine alone but the combination is not: adopt the cheapest one now; the others are
-                # re-measured on top of it in the next generation (incremental, never all-or-nothing)
-                new.sort(key=lambda e: (e.get("solo") or {}).get("cost_ratio", 0))
-                for e in new[1:]:
-                    e.update(accepted=False, stage="deferred",
-                             reason=f"fine alone ({(e.get('solo') or {}).get('cost_ratio', 0):+.0%} cost) but the "
-                                    f"combination fails ({d.reason}); re-measured on the new main next generation")
-                new = new[:1]
-            for e in new:
-                if e not in culprits:
-                    e.update(accepted=True, reason=f"adopted: not involved in {d.reason}", stage="adopted")
-                    adopted.append(e)
-            pending = []
-            if round_no == repairs:
-                for e in culprits:
-                    e.update(accepted=False, stage="blocked",
-                             reason=f"{e.get('blame', d.reason)}; still failing after {repairs} repair rounds")
-                break
-            if culprits:
-                self._phase(f"repairing {len(culprits)} items with the failing checks")
-            for e in culprits:  # back to the team with the evidence
-                if self._repair(e, f"After integration the benchmark shows: {e.get('blame', d.reason)}.\n"
-                                   f"Failing hidden checks:\n{e.get('evidence', '')[:3000]}"):
-                    pending.append(e)
-                else:
-                    last = (e.get("repairs") or [{}])[-1]
-                    e.update(accepted=False, stage="blocked",
-                             reason=f"{e.get('blame', d.reason)}; repair round {round_no + 1} failed: "
-                                    f"{last.get('error') or last.get('tests') or 'no change'}")
-        if not adopted:
-            return [], stack_entry
+    def _measure_stack(self, gen, champ, round_no, wt, included, excluded):
+        try:
+            self._phase(f"benchmarking the integration of {len(included)} items (round {round_no})")
+
+            def measure(rt, wt=wt, label=f"g{gen}-adopt-r{round_no}"):
+                b = self.baseline(champ, rt)
+                c = bench_mod.compare(b, self._bench_call(wt, label, runtime=rt))
+                return b, c, self._confirm(wt, b, c, label, rt), rt
+
+            base, cmp, regressed, rt = self._switching("bench", measure)
+            d = self.policy.adopt(cmp, {"ok": True}, regressed)
+        finally:
+            self._remove_worktree(wt)
+        stack_entry = {"kind": "stack", "generation": gen, "branch": f"evolve/g{gen}-adopt", "parent": champ,
+                       "included": included, "excluded": excluded, "round": round_no, "accepted": d.accepted,
+                       "reason": d.reason, "delta": cmp["delta"], "per_task": cmp["per_task"],
+                       "summary": cmp["candidate"], "regressed": regressed, "runtime": rt,
+                       "hypothesis": {"title": f"adoption round {round_no} of generation {gen}", "source": "stack"}}
+        self.record(**stack_entry)
+        return base, cmp, regressed, rt, d, stack_entry
+
+    @staticmethod
+    def _retain(new, culprits, adopted, d):
+        if not culprits and len(new) > 1:
+            # every item is fine alone but the combination is not: adopt the cheapest one now; the others are
+            # re-measured on top of it in the next generation (incremental, never all-or-nothing)
+            new.sort(key=lambda e: (e.get("solo") or {}).get("cost_ratio", 0))
+            for e in new[1:]:
+                e.update(accepted=False, stage="deferred",
+                         reason=f"fine alone but the combination fails ({d.reason}); re-measure next generation")
+            new = new[:1]
+        for e in new:
+            if e not in culprits:
+                e.update(accepted=True, reason=f"adopted: not involved in {d.reason}", stage="adopted")
+                adopted.append(e)
+
+    def _retry_stack(self, culprits, d, round_no, repairs):
+        pending = []
+        if round_no == repairs:
+            for e in culprits:
+                e.update(accepted=False, stage="blocked",
+                         reason=f"{e.get('blame', d.reason)}; still failing after {repairs} repair rounds")
+            return []
+        if culprits:
+            self._phase(f"repairing {len(culprits)} items with the failing checks")
+        for e in culprits:  # back to the team with the evidence
+            if self._repair(e, f"After integration the benchmark shows: {e.get('blame', d.reason)}.\n"
+                               f"Failing hidden checks:\n{e.get('evidence', '')[:3000]}"):
+                pending.append(e)
+            else:
+                last = (e.get("repairs") or [{}])[-1]
+                e.update(accepted=False, stage="blocked",
+                         reason=f"{e.get('blame', d.reason)}; repair round {round_no + 1} failed: "
+                                f"{last.get('error') or last.get('tests') or 'no change'}")
+        return pending
+
+    def _check_final(self, gen, champ, wt, included, stack_entry, budget_left):
+        if not included or (stack_entry and stack_entry["accepted"] and included == stack_entry["included"]):
+            return Decision(True, "already measured")
+        if budget_left() <= 0:
+            return Decision(False, "no budget to verify final combination")
+        before, after, _ = self._versus(champ, wt, f"g{gen}-adopt-final")
+        comparison = bench_mod.compare(before, after)
+        return self.policy.adopt(comparison, {"ok": True}, comparison["regressed"])
+
+    def _finalize(self, gen, champ, adopted, stack_entry, budget_left):
         # final integration of everything adopted, tests after each merge, then merge into main
         self._phase(f"final integration of {len(adopted)} adopted items")
         wt, included, excluded = self._integrate(gen, champ, adopted, "final")
-        self._remove_worktree(wt)
+        try:
+            final = self._check_final(gen, champ, wt, included, stack_entry, budget_left)
+            if not final.accepted:
+                for e in adopted:
+                    e.update(accepted=False, reason=final.reason, stage="deferred")
+                return [], stack_entry
+        finally:
+            self._remove_worktree(wt)
         for b, why in excluded.items():
             e = next(x for x in adopted if x["branch"] == b)
             e.update(accepted=False, reason=why, stage="integrate")
         if not included:
             return [], stack_entry
+        return self._merge_adopted(gen, adopted, included, stack_entry)
+
+    def _merge_adopted(self, gen, adopted, included, stack_entry):
         git(self.repo, "checkout", "-q", self.state["main"])
         m = subprocess.run(["git", *GIT_ID, "merge", "--no-ff", "-q", "-m",
                             f"evolve gen {gen}: adopt {len(included)} roadmap items\n\n" +
@@ -1059,12 +1184,13 @@ class Evolution:
         self._push(branch, force=True)
         return wt, included, excluded
 
-    def _confirm(self, code: Path, cmp: dict, label: str, runtime: str | None = None) -> list:
+    def _confirm(self, code: Path, base: dict, cmp: dict, label: str, runtime: str | None) -> list:
         """Re-run regressed tasks once (on the runtime ``cmp`` was measured on); only regressions that repeat count."""
         if not cmp["regressed"]:
             return []
         again = self._bench_call(code, f"{label}-confirm", list(cmp["regressed"]), runtime=runtime)
-        still = {r["id"] for r in again["results"] if not r.get("pass")}
+        confirmed = self._subset(again, list(cmp["regressed"]))
+        still = bench_mod.compare(self._subset(base, cmp["regressed"]), confirmed)["regressed"]
         return [t for t in cmp["regressed"] if t in still]
 
     def _culprits(self, gen: int, new: list, regressed: list, cmp: dict, round_no: int,
@@ -1079,30 +1205,43 @@ class Evolution:
             def measure(rt, e=e, tasks=tasks, label=label):
                 b = self.baseline(champ, rt) if champ else self._base_for(cmp)
                 suite = self._bench_call(Path(e["worktree"]), label, tasks, runtime=rt)
-                broke = [] if regressed else self._confirm(Path(e["worktree"]), bench_mod.compare(b, suite), label, rt)
+                if regressed:
+                    sub = bench_mod.compare(self._subset(b, tasks), self._subset(suite, tasks))
+                    return b, suite, sub["regressed"]
+                broke = self._confirm(
+                    Path(e["worktree"]), b, bench_mod.compare(b, suite), label, rt)
                 return b, suite, broke
 
             b, suite, broke = self._switching("bench", measure)
-            failing = [r for r in suite["results"] if not r.get("pass") and r["id"] in (regressed or [])]
-            if regressed and failing:
-                e["blame"] = f"breaks tasks: {', '.join(r['id'] for r in failing)}"
-                e["evidence"] = "\n".join(f"[{r['id']}] " + "\n".join(
-                    f"$ {c['command']}\n{c['output']}" for c in (r.get("checks") or []) if c.get("exit"))
-                    + str(r.get("error", ""))[-800:] for r in failing)
-                culprits.append(e)
-            elif not regressed:
-                base_cost = b["summary"]["cost_usd"] or 1
-                ratio = suite["summary"]["cost_usd"] / base_cost - 1
+            if regressed:
+                if self._failed_checks(e, suite, broke):
+                    culprits.append(e)
+            else:
+                ratio, problem = self.policy.compare_resources(bench_mod.compare(b, suite), adoption=True)
                 e["solo"] = {"cost_ratio": round(ratio, 3), "pass_rate": suite["summary"]["pass_rate"],
                              "runtime": suite.get("runtime")}
                 if broke:
                     e["blame"] = f"breaks tasks: {', '.join(broke)}"
                     culprits.append(e)
-                elif ratio > self.policy.adopt_cost_increase:
-                    e["blame"] = f"cost {ratio:+.0%} on the benchmark"
-                    e["evidence"] = json.dumps({r["id"]: r.get("cost_usd") for r in suite["results"]})
+                elif problem:
+                    e["blame"] = problem
+                    e["evidence"] = json.dumps({"baseline": b["summary"], "candidate": suite["summary"]})
                     culprits.append(e)
         return culprits
+
+    @staticmethod
+    def _failed_checks(e, suite, regressed):
+        failing = [r for r in suite["results"] if r["id"] in regressed]
+        if not failing:
+            return False
+        e["blame"] = f"breaks tasks: {', '.join(r['id'] for r in failing)}"
+        e["evidence"] = "\n".join(Evolution._failure_text(r) for r in failing)
+        return True
+
+    @staticmethod
+    def _failure_text(row):
+        checks = (f"$ {c['command']}\n{c['output']}" for c in (row.get("checks") or []) if c.get("exit"))
+        return f"[{row['id']}] " + "\n".join(checks) + str(row.get("error", ""))[-800:]
 
     def _base_for(self, cmp: dict) -> dict:
         return self._current_base

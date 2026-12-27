@@ -1,6 +1,6 @@
 [project]
 name = "arteliq"
-version = "0.1.2"
+version = "0.2.0"
 description = "Self-improving multi-agent harness: goal -> project -> kanban -> workers -> verified result"
 readme = {file = "docs/PYPI.md", content-type = "text/markdown"}
 license = "Apache-2.0"

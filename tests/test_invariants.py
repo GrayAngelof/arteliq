@@ -394,3 +394,49 @@ def test_first_run_without_any_executor_explains_instead_of_crashing(cfg, monkey
 
     project, status = resume(project.slug, cfg)
     assert status == "done" and not project.meta.get("blocked_reason")
+
+
+def test_native_alternating_actions_stall_on_unchanged_results(cfg):
+    project, _, out = _loop_run(cfg, lambda n: [{"type": "tool_use", "id": f"c{n}", "name": "skills_list",
+                                               "input": {"unused": n % 2}}])
+    assert out.status == "stalled" and out.tool_calls == 8
+    assert [e["stage"] for e in project.log.read() if e["kind"] == "agent/loop"][-1] == "stop"
+
+
+def test_summary_usage_is_charged_before_next_model_request(cfg):
+    from artel.agent import _NativeRun
+    from artel.plugins.llm_providers import LLMResponse
+
+    project, _ = run_goal("summary accounting", cfg)
+    before = project.meta["usage"]
+    cap = before["input_tokens"] + before["output_tokens"] + 10000
+    k = new_kernel(deep_merge(cfg, {"compact_prune_tokens": 1, "compact_summarize_tokens": 1,
+                                   "budgets": {"max_total_tokens": cap}}))
+    ctx = ToolContext(k, project, role="reviewer", workspace=project.shared)
+    run = _NativeRun(k, project, "reviewer", "system", "task", ctx, "test", None, None)
+    run.messages = _long_convo()
+    calls = []
+
+    def summarize(**kw):
+        calls.append(kw["purpose"])
+        blocks = [{"type": "text", "text": "summary"}]
+        return LLMResponse(blocks=blocks, raw_content=blocks, stop_reason="end_turn",
+                           usage=dict(input_tokens=9900, output_tokens=100, cached=34000), model="x")
+
+    run.llm = types.SimpleNamespace(chat=summarize)
+    out = run.drive(2, None)
+    assert calls == ["compaction"] and out.status == "budget"
+    assert out.usage == dict(input_tokens=9900, output_tokens=100, cached=34000)
+    assert project.meta["usage"]["requests"] == before["requests"] + 1
+
+
+def test_budget_during_planning_pauses_without_escalation(cfg, monkeypatch):
+    from artel.manager import Manager
+
+    def plan(self):
+        self.project.add_usage(178070, 0, cached=2000000)
+        raise RuntimeError("budget reached while planning")
+
+    monkeypatch.setattr(Manager, "plan", plan)
+    project, status = run_goal("limited", deep_merge(cfg, {"budgets": {"max_total_tokens": 180000}}))
+    assert status == "paused_budget" and "1930" in project.meta["blocked_reason"]

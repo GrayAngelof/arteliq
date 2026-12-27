@@ -76,3 +76,22 @@ def test_cheap_model_overridable_and_provider_safe(tmp_path, monkeypatch):
     other = Project.create("g", deep_merge(DEFAULT_CONFIG, {"provider": "openai_compat"}), name="c",
                            workdir=str(tmp_path / "w2"))
     assert other.model_for("auditor") == DEFAULT_CONFIG["models"]["default"]  # no claude name on other providers
+
+
+def test_resume_requires_audit_even_when_new_manager_counters_are_empty(cfg):
+    from artel.manager import Manager, new_kernel, resume
+
+    config = deep_merge(cfg, EASY)
+    project = Project.create("Write a short guide to SQLite WAL mode", config)
+    kernel = new_kernel(config)
+    try:
+        manager = Manager(kernel, project)
+        manager.plan()
+        assert manager.root_id
+        manager.pool.shutdown(wait=True)
+    finally:
+        kernel.shutdown(reason="test")
+    project, status = resume(project.slug, config)
+    assert status == "done"
+    assert "audit/verdict" in kinds(project)
+    assert "audit/skipped" not in kinds(project)

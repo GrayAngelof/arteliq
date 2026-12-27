@@ -26,6 +26,7 @@ import yaml
 
 from ..tooling import window_text
 from ..tools import shell_run
+from .integrity import indexed, mode_digest, task_digest, validate_ids, validate_pair
 
 DEFAULT_TASKS = Path(__file__).resolve().parents[2] / "evals" / "tasks"
 METRICS = ("pass", "partial", "cost_usd", "tokens", "duration_s", "attempts", "rejections", "stalls", "audit_rounds")
@@ -36,8 +37,9 @@ def load_tasks(tasks_dir: Path = DEFAULT_TASKS, only: list | None = None) -> lis
     for f in sorted(Path(tasks_dir).glob("*/task.yaml")):
         t = yaml.safe_load(f.read_text(encoding="utf-8"))
         t["dir"] = str(f.parent)
-        if not only or t["id"] in only:
+        if only is None or t["id"] in only:
             tasks.append(t)
+    validate_ids([t["id"] for t in tasks], only)
     return tasks
 
 
@@ -45,6 +47,24 @@ def _project_dir(home: Path) -> Path | None:
     base = home / "projects"
     dirs = [d for d in base.iterdir() if (d / "project.json").exists()] if base.exists() else []
     return dirs[0] if dirs else None
+
+
+def _unmatched(events):
+    from collections import Counter
+
+    starts = Counter(e.get("invocation_id") for e in events if e["kind"] == "agent/start")
+    ends = Counter(e.get("invocation_id") for e in events if e["kind"] == "agent/end")
+    legacy = max(0, starts.pop(None, 0) - ends.pop(None, 0))
+    return legacy + sum(max(starts[k], ends[k]) for k in starts.keys() | ends.keys()
+                        if starts[k] != 1 or ends[k] != 1)
+
+
+def _usage_flags(events):
+    ends = [e for e in events if e["kind"] == "agent/end"]
+    missing = sum(bool(e.get("usage_missing")) for e in ends)
+    missing += _unmatched(events)
+    return {"usage_missing": missing,
+            "usd_known": all(e.get("usd_known", bool(e.get("cost_usd"))) for e in ends)}
 
 
 def collect_metrics(pdir: Path) -> dict:
@@ -58,15 +78,23 @@ def collect_metrics(pdir: Path) -> dict:
     u = meta["usage"]
     return {
         "status": meta["status"],
+        **_usage_flags(events),
         "cost_usd": round(u.get("cost_usd", 0.0), 4),
         "tokens": u["input_tokens"] + u["output_tokens"],
         "requests": u["requests"],
         "duration_s": round(events[-1]["ts"] - events[0]["ts"], 1) if events else 0,
-        "attempts": sum(t["attempts"] for t in tasks if t["kind"] == "work"),
+        "audit_rounds": meta.get("audit_rounds", 0),
+        **_board_metrics(tasks, events, runs),
+    }
+
+
+def _board_metrics(tasks, events, runs):
+    work = [t for t in tasks if t["kind"] == "work"]
+    return {
+        "attempts": sum(t["attempts"] for t in work),
         "rejections": sum(1 for e in events if e["kind"] == "review/verdict" and not e["passed"]),
         "stalls": sum(1 for r in runs if r["status"] in ("stalled", "turn_limit", "error", "refused")),
-        "audit_rounds": meta.get("audit_rounds", 0),
-        "tasks": len([t for t in tasks if t["kind"] == "work"]),
+        "tasks": len(work),
     }
 
 
@@ -108,12 +136,14 @@ def run_task(task: dict, code: Path, config: dict, out_dir: Path) -> dict:
     pdir = _project_dir(home)
     result: dict = {"id": task["id"], "kind": task.get("kind"), "exit": exit_code, "wall_s": round(time.time() - started, 1)}
     if pdir is None:
-        result.update({"pass": False, "partial": 0.0, "error": tail})
+        result.update({"pass": False, "partial": 0.0, "error": tail, "usage_missing": 1, "timeout": exit_code == -1})
         return result
     result.update(collect_metrics(pdir))
     meta = json.loads((pdir / "project.json").read_text(encoding="utf-8"))
     workdir = Path(meta["workdir"]) if meta.get("workdir") else pdir / "shared"
     result.update(run_hidden(task, workdir))
+    if exit_code == -1:
+        result.update({"pass": False, "partial": 0.0, "timeout": True, "usage_missing": 1})
     result["project"] = str(pdir)
     if exit_code not in (0, 2):
         result["error"] = tail
@@ -124,28 +154,45 @@ def summarize(results: list[dict]) -> dict:
     n = len(results) or 1
     return {
         "tasks": len(results),
+        **_resource_summary(results, n),
+        **{key: sum(r.get(key, 0) for r in results) for key in ("attempts", "rejections", "stalls", "audit_rounds")},
         "pass_rate": round(sum(1 for r in results if r.get("pass")) / n, 3),
         "partial_mean": round(sum(r.get("partial", 0) for r in results) / n, 3),
+    }
+
+
+def _resource_summary(results, n):
+    return {
+        "usage_missing": sum(int(r.get("usage_missing", 0)) for r in results),
+        "usd_known": all(r.get("usd_known", True) for r in results),
         "cost_usd": round(sum(r.get("cost_usd", 0) for r in results), 4),
         "tokens": sum(r.get("tokens", 0) for r in results),
-        "duration_mean_s": round(sum(r.get("duration_s", 0) for r in results) / n, 1),
-        "attempts": sum(r.get("attempts", 0) for r in results),
-        "rejections": sum(r.get("rejections", 0) for r in results),
-        "stalls": sum(r.get("stalls", 0) for r in results),
-        "audit_rounds": sum(r.get("audit_rounds", 0) for r in results),
+        "duration_mean_s": round(sum(r.get("wall_s", r.get("duration_s", 0)) for r in results) / n, 3),
     }
+
+
+def _run_jobs(code, config, tasks, out_dir, repeats, parallel, hashes):
+    jobs = [(t, out_dir / (f"r{r}" if repeats > 1 else "")) for r in range(repeats) for t in tasks]
+    with ThreadPoolExecutor(max(1, parallel)) as ex:
+        results = list(ex.map(lambda j: run_task(j[0], code, config, j[1]), jobs))
+    for i, row in enumerate(results):
+        row.update(task_hash=hashes[row["id"]], repeat=i // len(tasks))
+    return results
 
 
 def run_suite(code: Path, config: dict, out_dir: Path, tasks: list | None = None, parallel: int = 2,
               label: str = "", repeats: int = 1) -> dict:
-    tasks = tasks or load_tasks()
+    tasks = load_tasks() if tasks is None else tasks
+    validate_ids([t["id"] for t in tasks])
+    if repeats < 1:
+        raise ValueError("repeats must be positive")
+    hashes = {t["id"]: task_digest(t) for t in tasks}
     out_dir.mkdir(parents=True, exist_ok=True)
-    jobs = [(t, out_dir / (f"r{r}" if repeats > 1 else "")) for r in range(repeats) for t in tasks]
-    with ThreadPoolExecutor(max(1, parallel)) as ex:
-        results = list(ex.map(lambda j: run_task(j[0], code, config, j[1]), jobs))
+    results = _run_jobs(code, config, tasks, out_dir, repeats, parallel, hashes)
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=code, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
     suite = {"label": label, "code": str(code), "commit": commit, "ts": time.time(), "repeats": repeats,
-             "config": {k: config.get(k) for k in ("provider", "runtime", "claude_code", "models")},
+             "mode_hash": mode_digest(config),
+             "config": {k: config.get(k) for k in ("provider", "runtime", "models")},
              "results": results, "summary": summarize(results)}
     (out_dir / "suite.json").write_text(json.dumps(suite, ensure_ascii=False, indent=1), encoding="utf-8")
     return suite
@@ -153,19 +200,54 @@ def run_suite(code: Path, config: dict, out_dir: Path, tasks: list | None = None
 
 def compare(base: dict, cand: dict) -> dict:
     """Metric and per-task deltas, candidate minus base."""
-    b, c = base["summary"], cand["summary"]
-    delta = {k: round(c[k] - b[k], 4) for k in b if isinstance(b[k], (int, float)) and k in c}
-    per_task = {}
-    bt = {r["id"]: r for r in base["results"]}
-    for r in cand["results"]:
-        o = bt.get(r["id"])
-        if o:
-            per_task[r["id"]] = {"pass": [o.get("pass"), r.get("pass")],
-                                 "partial": round(r.get("partial", 0) - o.get("partial", 0), 3),
-                                 "cost_usd": round(r.get("cost_usd", 0) - o.get("cost_usd", 0), 4),
-                                 "duration_s": round(r.get("duration_s", 0) - o.get("duration_s", 0), 1),
-                                 "rejections": r.get("rejections", 0) - o.get("rejections", 0)}
+    validate_pair(base, cand)
+    b, c = _checked_summary(base), _checked_summary(cand)
+    delta = _metric_deltas(b, c)
+    per_task = _task_deltas(base, cand)
     improved = [t for t, d in per_task.items() if d["pass"] == [False, True] or d["partial"] > 0]
     regressed = [t for t, d in per_task.items() if d["pass"] == [True, False] or d["partial"] < 0]
-    return {"base": b, "candidate": c, "delta": delta, "per_task": per_task, "improved": improved,
+    return {"resource_pairs": _pairs(base, cand), "base": b, "candidate": c, "delta": delta,
+            "per_task": per_task, "improved": improved,
             "regressed": regressed}
+
+
+def _pairs(base, candidate):
+    pairs = []
+    original = indexed(base)
+    for key, row in indexed(candidate).items():
+        before = original[key]
+        if not any(k in before or k in row for k in ("tokens", "duration_s", "wall_s", "cost_usd")):
+            continue  # historical records with aggregate metrics only
+        current = _resource_summary([row], 1)
+        pairs.append((key[0], _resource_summary([before], 1), current))
+        if "reference" in before:
+            pairs.append((f"{key[0]} (fixed reference)", _resource_summary([before["reference"]], 1), current))
+    return pairs
+
+
+def _checked_summary(suite):
+    # Legacy reports may only have aggregate measurements. New reports must reconcile to their rows.
+    if "mode_hash" in suite:
+        if any(not r.get("task_hash") for r in suite["results"]):
+            raise ValueError("missing benchmark input hash")
+        if suite["summary"] != summarize(suite["results"]):
+            raise ValueError("benchmark summary differs from measurements")
+    return suite["summary"]
+
+
+def _metric_deltas(b, c):
+    return {k: round(c[k] - b[k], 4) for k in b if type(b[k]) in (int, float) and k in c}
+
+
+def _task_deltas(base, cand):
+    per_task = {}
+    bt = indexed(base)
+    for key, r in indexed(cand).items():
+        o = bt[key]
+        task_id = key[0] if cand.get("repeats", 1) == 1 else f"{key[0]}#{key[1] + 1}"
+        per_task[task_id] = {"pass": [o.get("pass"), r.get("pass")],
+                             "partial": round(r.get("partial", 0) - o.get("partial", 0), 3),
+                             "cost_usd": round(r.get("cost_usd", 0) - o.get("cost_usd", 0), 4),
+                             "duration_s": round(r.get("duration_s", 0) - o.get("duration_s", 0), 1),
+                             "rejections": r.get("rejections", 0) - o.get("rejections", 0)}
+    return per_task

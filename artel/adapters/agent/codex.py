@@ -7,6 +7,7 @@ tools over MCP through the loop's bridge. Login: ``arteliq providers login codex
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 
@@ -19,11 +20,14 @@ from .codex_support import (  # noqa: F401
     _sandbox_mode,
     build_args,
     codex_env,
+    loopback_capability,
     model_catalog,
     normalize_model,
+    sandbox_key,
     sandbox_mode,
     sandbox_note,
 )
+from .codex_usage import counts
 
 NAME, LABEL = "codex", "codex"
 INSTALL_HINT = "Codex CLI не установлен: «Подключения» → «Установить» или `arteliq providers install codex`"
@@ -55,18 +59,57 @@ def prepare(run) -> dict:
     return {"mkdirs": [last.parent, *mkdirs], "cleanup": [last]}
 
 
-def note(run) -> str:
-    from ...tooling import READONLY_ROLES
+_NEEDS_SERVER = re.compile(
+    r"\b(?:https?|localhost|server|socket|loopback|listen|wsgi|asgi)\b|127\.0\.0\.1|сервер|сокет", re.I)
 
+
+def _network_note(run) -> str:
+    if run.role != "worker" or not _NEEDS_SERVER.search(run.prompt):
+        return ""
+    cc, cfg = run.cc, run.kernel.config
+    mode = sandbox_mode(cc, config=cfg)
+    if mode == "none" or (mode == "sandbox+network" and not cc.get("network", True)):
+        status = "unknown"
+    else:
+        status = loopback_capability(cc, cfg)
+    run.log("codex/loopback", runtime=NAME, status=status)
+    if status != "denied":
+        return ""
+    return (" Local loopback sockets are denied in this sandbox. Test handlers in-process where possible. "
+            "Keep the required HTTP tests intact for a separate permitted runner. Report unexecuted HTTP checks "
+            "as unverified, never passed. Do not change permissions or bypass the sandbox.")
+
+
+def note(run) -> str:
     specs, ctx = run.bridge.specs, run.ctx
-    return (f"\n\n## Runtime\nYou run inside OpenAI Codex. Use your own shell and apply_patch for files. Arteliq "
-            f"coordination tools come from the MCP server `artel`: {', '.join(s.name for s in specs)}. The ONLY way to "
-            f"finish is calling {' or '.join(s.name for s in specs if s.terminal)} on that server. Your working "
-            f"directory is your workspace; the team's shared deliverables directory is {ctx.shared_dir}.{ctx.shared_note}"
-            + (" Your role is read-only: read and run checks on the deliverables by their absolute path, never change "
-               "them; your working directory is a private scratch space for temporary files."
-               if run.role in READONLY_ROLES else "")
-            + (f" Read-only reference sources: {', '.join(map(str, run.project.refs))}." if run.project.refs else ""))
+    finish = " or ".join(s.name for s in specs if s.terminal)
+    lines = [
+        "\n\n## Runtime",
+        f"You are the Arteliq {run.role} inside OpenAI Codex. Shell cwd: {run.state['run_dir']}.",
+        f"Deliverables: {ctx.shared_dir}.{ctx.shared_note}",
+        "Use the absolute deliverables path for shell commands, including checks. "
+        "In Arteliq paths shared/ means that exact directory. Do not append shared/ to it.",
+    ]
+    if run.role in {"planner", "worker", "reviewer", "manager"}:
+        lines.append("Codex may mount read-only placeholders (.git, .agents, .aws, .codex). "
+                     "For exact directory checks, verify mount points before reporting extras. "
+                     "Never ignore real files or weaken checks. Report mount-only differences for host verification.")
+    if run.state["judge"]:
+        lines.append("Your role is read-only. Inspect and verify deliverables without editing them. "
+                     "Use your private scratch cwd for temporary files.")
+    else:
+        lines.append("Use the Codex shell and apply_patch for files within your grants.")
+    if run.project.refs:
+        lines.append(f"Read-only reference sources: {', '.join(map(str, run.project.refs))}.")
+    lines.append(f"Your coordination tools on MCP server `artel`: {', '.join(s.name for s in specs)}.")
+    if any(s.name == "task_submit" for s in specs):
+        lines.append("For task_submit artifacts use shared/path/to/file or an absolute path. "
+                     "Bare relative paths resolve in your workspace even after a shell cd.")
+    lines.append("If a call fails, check paths and available tools before retrying. "
+                 "Do not repeat an unchanged failing action.")
+    if finish:
+        lines.append(f"The ONLY way to finish is calling {finish} on that server.")
+    return "\n".join(lines) + _network_note(run)
 
 
 def first_prompt(system: str, note_text: str, first_user: str) -> str:
@@ -103,7 +146,7 @@ def launch(run) -> dict:
 
 def sandbox_recover(cc: dict, broken: str) -> dict:
     """A command failed because the sandbox itself could not start: drop the sandbox on this machine and resume."""
-    key = (cc.get("binary"), cc.get("home"))
+    key = sandbox_key(cc)
     if not cc.get("sandbox_fallback", True) or _sandbox_mode.get(key) == "none":
         return {"error": "setup: Codex's sandbox cannot start commands on this machine (" + broken.strip()[-200:]
                 + "). Allow it (unprivileged user namespaces) or set codex.sandbox_fallback: true"}
@@ -159,22 +202,37 @@ def parse(line: str) -> list:
         return []
     if not isinstance(ev, dict):
         return []
+    return _dispatch(ev)
+
+
+def _dispatch(ev):
     typ, item = ev.get("type", ""), ev.get("item") or {}
     if typ == "thread.started":
         return [AgentEvent("session", {"id": ev.get("thread_id") or ""})]
     if typ == "turn.completed":
-        u = ev.get("usage") or {}
-        cached = int(u.get("cached_input_tokens") or 0)
-        # Codex's input_tokens includes the cached part: report the uncached rest as "in", as every runtime does
-        return [AgentEvent("usage", {"input_tokens": max(int(u.get("input_tokens") or 0) - cached, 0), "cost_usd": 0.0,
-                                     "output_tokens": int(u.get("output_tokens") or 0), "cached": cached})]
+        return _completion(ev)
     if typ in ("turn.failed", "error"):
-        err = ev.get("error") or {}
-        msg = (err.get("message") if isinstance(err, dict) else err) or ev.get("message")
-        return [AgentEvent("error", {"fatal": True, "message": str(msg)})] if msg else []
+        return _failure(ev)
     if typ == "item.started":
-        if item.get("type") == "command_execution":
-            return [AgentEvent("command", {"command": item.get("command", ""), "phase": "start"})]
-        return [AgentEvent("tool_call", {"id": str(item.get("id") or ""), "name": str(item.get("type") or "item"),
-                                         "input": {}, "phase": "start"})]
+        return _started(item)
     return _item(item) if typ == "item.completed" else []
+
+
+def _completion(ev):
+    usage = counts(ev.get("usage"))
+    if usage is None:
+        return [AgentEvent("error", {"message": "turn.completed without valid usage", "turn_completed": True})]
+    return [AgentEvent("usage", {**usage, "cost_usd": 0.0})]
+
+
+def _failure(ev):
+    err = ev.get("error") or {}
+    msg = (err.get("message") if isinstance(err, dict) else err) or ev.get("message")
+    return [AgentEvent("error", {"fatal": True, "message": str(msg)})] if msg else []
+
+
+def _started(item):
+    if item.get("type") == "command_execution":
+        return [AgentEvent("command", {"command": item.get("command", ""), "phase": "start"})]
+    return [AgentEvent("tool_call", {"id": str(item.get("id") or ""), "name": str(item.get("type") or "item"),
+                                     "input": {}, "phase": "start"})]

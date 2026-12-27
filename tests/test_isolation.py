@@ -115,9 +115,11 @@ def test_manager_review_conflict_goes_back_to_worker_with_comment(cfg, tmp_path)
         (m.iso.ensure(tid) / "base.txt").write_text(f"line1\n{word}\nline3\n")
         project.board.update(tid, status="review", actor="test")
     ok = Outcome(status="terminal", terminal=("review_verdict", {"passed": True, "feedback": "good"}))
+    ok.review_revision = m.iso.commit(t1)
     m.on_review(t1, ([], ok))
     assert project.board.get(t1)["status"] == "done"
     assert "one" in (project.shared / "base.txt").read_text()
+    ok.review_revision = m.iso.commit(t2)
     m.on_review(t2, ([], ok))  # accepted, but the base moved under it in the same lines
     t = project.board.get(t2)
     assert t["status"] == "ready" and t["attempts"] == 1
@@ -174,3 +176,48 @@ def test_a_worker_cannot_point_its_worktree_at_a_repository_of_its_own(cfg, tmp_
     iso.commit("A")
     assert not marker.exists()
     assert iso.accept("A") == (True, []) and (project.shared / "a.txt").read_text() == "work"
+
+
+@pytest.mark.parametrize("change", ["shared", "worktree", "missing"])
+def test_only_reviewed_revision_can_land(cfg, tmp_path, monkeypatch, change):
+    project = _project(cfg, tmp_path)
+    kernel = new_kernel(cfg)
+    m = Manager(kernel, project)
+    tid = project.board.add_task("Result", assignee="Ada", criteria=["Write the result"])
+    wt = m.iso.ensure(tid)
+    (wt / "answer.txt").write_text("candidate")
+    project.board.update(tid, status="review")
+    calls = []
+
+    def approve(*args, **kw):
+        calls.append(kw["role"])
+        return Outcome("terminal", ("review_verdict", {"passed": True, "feedback": "ok"}))
+
+    monkeypatch.setattr("artel.manager.run_agent", approve)
+    try:
+        gates, out = m.job_review(m.board.get(tid))
+        assert out.review_revision == m.iso.revision(tid)
+        if change == "missing":
+            out.review_revision = ""
+        else:
+            target = project.shared if change == "shared" else wt
+            (target / "other.txt").write_text("independent change")
+        m.on_review(tid, (gates, out))
+        assert not (project.shared / "answer.txt").exists()
+        assert not project.log.read(kinds={"review/verdict", "manager/merged"})
+        assert len(project.log.read(kinds={"manager/review_stale"})) == 1
+        task = m.board.get(tid)
+        assert task["status"] == "review" and task["attempts"] == 0
+        m.on_review(tid, m.job_review(task))
+        assert calls == ["reviewer", "reviewer"]
+        assert m.board.get(tid)["status"] == "done"
+        assert (project.shared / "answer.txt").read_text() == "candidate"
+        if change != "missing":
+            assert (project.shared / "other.txt").read_text() == "independent change"
+        verdict, = project.log.read(kinds={"review/verdict"})
+        merge, = project.log.read(kinds={"manager/merged"})
+        assert verdict["revision"] and verdict["revision"] == merge["revision"]
+    finally:
+        m.pool.shutdown()
+        kernel.shutdown(reason="test")
+        project.board.close()
