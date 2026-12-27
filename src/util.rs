@@ -162,6 +162,18 @@ pub fn atomic(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
     fs::create_dir_all(dir)?;
     let mut f = NamedTempFile::new_in(dir)?;
     f.write_all(bytes.as_ref())?;
+    if let Ok(m) = path.symlink_metadata()
+        && m.is_file()
+    {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.as_file()
+                .set_permissions(std::fs::Permissions::from_mode(
+                    m.permissions().mode() & 0o777,
+                ))?;
+        }
+    }
     f.as_file().sync_data()?;
     // Replacement of an open file can transiently fail on Windows.
     for _ in 0..40 {
