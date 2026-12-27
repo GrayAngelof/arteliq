@@ -27,10 +27,12 @@ pub mod prompts;
 pub mod refine;
 pub mod retrieval;
 pub mod routing;
+pub mod runner;
 pub mod sandbox;
 pub mod skills;
 #[cfg(test)]
 pub mod testutil;
 pub mod tools;
+pub mod web;
 pub mod workspace;
 pub mod worktree;

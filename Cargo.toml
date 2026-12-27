@@ -12,6 +12,10 @@ include = ["src/**", "ui/**", "data/**", "tests/**", "README.md", "LICENSE", "NO
 anyhow = "1"
 axum = { version = "0.8", features = ["macros"] }
 base64 = "0.22"
+cap-std = "3.4"
+csv = "1"
+percent-encoding = "2"
+chrono-tz = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 fancy-regex = "0.16"
@@ -28,6 +32,8 @@ rand = "0.9"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "multipart", "socks", "system-proxy"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
+scrypt = { version = "0.11", default-features = false }
+hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 serde_yaml_ng = "0.10"
