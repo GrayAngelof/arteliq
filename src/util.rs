@@ -201,15 +201,27 @@ pub fn lockfile(path: &Path) -> Result<File> {
     }
     Ok(opt.open(path)?)
 }
-pub fn lock(path: &Path) -> Result<File> {
+/// A child forked by another thread can briefly hold a copy of the open
+/// file description. Explicitly unlock on drop so the next owner does not
+/// have to wait for that unrelated child to reach exec or exit.
+#[derive(Debug)]
+#[must_use]
+pub struct FileLock(File);
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
+pub fn lock(path: &Path) -> Result<FileLock> {
     let f = lockfile(path)?;
     FileExt::lock_exclusive(&f)?;
-    Ok(f)
+    Ok(FileLock(f))
 }
-pub fn try_lock(path: &Path) -> Result<Option<File>> {
+pub fn try_lock(path: &Path) -> Result<Option<FileLock>> {
     let f = lockfile(path)?;
     match FileExt::try_lock_exclusive(&f) {
-        Ok(()) => Ok(Some(f)),
+        Ok(()) => Ok(Some(FileLock(f))),
         Err(e)
             if e.kind() == io::ErrorKind::WouldBlock
                 || e.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
@@ -315,6 +327,25 @@ pub fn which(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn other_threads_inherited_descriptor_cannot_extend_lease() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.lock");
+        {
+            let guard = lock(&path)?;
+            let inherited = guard.0.try_clone()?;
+            assert!(try_lock(&path)?.is_none());
+            drop(guard);
+            let other = try_lock(&path)?.expect("lease released even with a duplicate fd");
+            let duplicate = other.0.try_clone()?;
+            drop(other);
+            let _new_owner = try_lock(&path)?.expect("same for a nonblocking lease");
+            drop((duplicate, inherited));
+            assert!(try_lock(&path)?.is_none());
+        }
+        Ok(())
+    }
     #[test]
     fn unicode_limits() {
         assert_eq!(slug("  мОя / а-б, 1", 6), "моя-а");

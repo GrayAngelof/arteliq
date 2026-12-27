@@ -9,7 +9,7 @@ pub struct Store {
     pub cfg: Config,
 }
 pub struct Lease {
-    _file: fs::File,
+    _file: FileLock,
     beat: PathBuf,
     stop: mpsc::Sender<()>,
     handle: Option<thread::JoinHandle<()>>,

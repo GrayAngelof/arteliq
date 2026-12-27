@@ -251,7 +251,7 @@ fn request_stop(p: &Project) -> Result<bool> {
     anyhow::bail!("Result process did not stop")
 }
 struct Owner {
-    _file: fs::File,
+    _file: FileLock,
     root: PathBuf,
     id: String,
     stop: Stop,

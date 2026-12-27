@@ -57,7 +57,7 @@ pub fn owner(root: &Path) -> Result<Option<Json>> {
 #[derive(Debug)]
 pub struct Ownership {
     root: PathBuf,
-    handle: Option<File>,
+    handle: Option<FileLock>,
 }
 impl Drop for Ownership {
     fn drop(&mut self) {

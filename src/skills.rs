@@ -5,7 +5,7 @@ use anyhow::{Context, bail, ensure};
 use regex::Regex;
 use serde_json::json;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -143,7 +143,7 @@ impl Library {
         }
         Ok(Self { root })
     }
-    fn guard(&self) -> Result<File> {
+    fn guard(&self) -> Result<FileLock> {
         lock(&self.root.join(".skills.lock"))
     }
     pub fn usage(&self) -> Result<Json> {
