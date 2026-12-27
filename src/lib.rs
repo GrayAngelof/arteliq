@@ -14,6 +14,7 @@ pub mod checks;
 pub mod contracts;
 pub mod embeddings;
 pub mod guardian;
+pub mod mcp;
 pub mod net;
 pub mod policy;
 pub mod process;

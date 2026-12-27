@@ -1,6 +1,10 @@
 //! One agent lifecycle for direct model calls, offline runs and subscription CLIs.
 mod api;
+mod launch;
+mod rollout;
 mod scripted;
+mod stream;
+mod subscription;
 use crate::{
     Json, Result,
     budget::{Budget, Usage},
@@ -14,6 +18,7 @@ use crate::{
     workspace,
 };
 use anyhow::{Context as ErrorContext, bail, ensure};
+pub use launch::{hook, loopback};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -80,6 +85,9 @@ impl Invocation {
             ctx.role,
             self.finish_note(prefix)
         );
+        if ctx.names.iter().any(|n| n == "search") {
+            note.push_str("\nFor locating unfamiliar code, begin with search(path=\"shared/\", query=...) for exact terms and relevant snippets, then read just the matching lines.");
+        }
         if ctx.role == "intake" {
             note.push_str("\nUse only the supplied request. Call submit_contract immediately without shell, file access or investigation.");
             return note;
@@ -336,7 +344,9 @@ impl Engine {
         Ok(out)
     }
     fn execute(&self, run: &mut Invocation, r: &Route, out: &mut Outcome) -> Result<()> {
-        ensure!(r.runtime == "native", "{} not installed", r.runtime);
+        if r.runtime != "native" {
+            return subscription::execute(self, run, r, out);
+        }
         let p = run.ctx.p.clone();
         let specs = run.ctx.specs();
         let system = format!(

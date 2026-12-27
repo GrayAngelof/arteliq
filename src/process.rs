@@ -229,7 +229,10 @@ impl Output {
         Ok(self.stdout)
     }
 }
-fn drain(mut r: impl Read + Send + 'static, cap: usize) -> mpsc::Receiver<(Vec<u8>, bool)> {
+pub(crate) fn drain(
+    mut r: impl Read + Send + 'static,
+    cap: usize,
+) -> mpsc::Receiver<(Vec<u8>, bool)> {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut buf = [0_u8; 8192];
