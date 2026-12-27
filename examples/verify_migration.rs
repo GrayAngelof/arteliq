@@ -32,6 +32,28 @@ fn main() -> Result<()> {
                 totals[0] + 1
             )
         }
+        if expected[id]["metrics"].is_object() {
+            let report = arteliq::acceptance::project(&p)?;
+            for (name, value) in expected[id]["metrics"].as_object().unwrap() {
+                ensure!(
+                    &report[name] == value,
+                    "Mismatch in metrics.{name} for project #{}",
+                    totals[0] + 1
+                );
+            }
+            ensure!(report == expected[id]["metrics"], "Unexpected metric");
+            for scenario in ["S", "L"] {
+                let checks = arteliq::acceptance::check(
+                    &report,
+                    &arteliq::acceptance::scenario(scenario)?["thresholds"],
+                );
+                ensure!(
+                    checks == expected[id]["checks"][scenario],
+                    "Scenario mismatch {scenario} for project #{}",
+                    totals[0] + 1
+                );
+            }
+        }
         totals[0] += 1;
         totals[1] += array(&board["tasks"]).len();
         totals[2] += log.len();

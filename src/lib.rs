@@ -6,6 +6,7 @@ pub mod util;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub type Json = serde_json::Value;
 pub type Result<T, E = anyhow::Error> = std::result::Result<T, E>;
+pub mod acceptance;
 pub mod adaptive;
 pub mod agent;
 pub mod board;
