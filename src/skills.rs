@@ -31,7 +31,7 @@ fn parse(text: &str) -> Result<(Json, &str)> {
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
         if line.trim_end() == "---" {
-            let meta: Json = serde_yaml_ng::from_str(&rest[..offset])?;
+            let meta: Json = yaml_serde::from_str(&rest[..offset])?;
             ensure!(meta.is_object(), "Frontmatter must be a mapping");
             return Ok((meta, &rest[offset + line.len()..]));
         }

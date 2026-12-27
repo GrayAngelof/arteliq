@@ -171,7 +171,7 @@ pub fn scenario(name: &str) -> Result<Json> {
         "L" => include_str!("../data/acceptance/L.yaml"),
         _ => bail!("Сценарий приёмки {name} не найден"),
     };
-    Ok(serde_yaml_ng::from_str(data)?)
+    Ok(yaml_serde::from_str(data)?)
 }
 pub fn project(p: &Project) -> Result<Json> {
     Ok(measure(&p.log.all()?, &p.board.list()?, &p.meta()?))

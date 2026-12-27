@@ -268,7 +268,7 @@ mod tests {
             let mut file = zip.by_index(i)?;
             let mut data = vec![];
             file.read_to_end(&mut data)?;
-            let path = file.name();
+            let path = file.name()?;
             if path == record {
                 continue;
             }

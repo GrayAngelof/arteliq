@@ -38,7 +38,7 @@ impl Config {
             if file == default && !file.exists() {
                 continue;
             }
-            let over: Json = serde_yaml_ng::from_slice(
+            let over: Json = yaml_serde::from_slice(
                 &fs::read(file).with_context(|| format!("Read {}", file.display()))?,
             )
             .with_context(|| format!("Invalid configuration: {}", file.display()))?;
@@ -112,7 +112,7 @@ impl Config {
         let _guard = lock(&self.home.join(".settings.lock"))?;
         let file = beneath(&self.home, "artel.yaml")?;
         let mut current: Json = if file.is_file() {
-            serde_yaml_ng::from_slice(&std::fs::read(&file)?)?
+            yaml_serde::from_slice(&std::fs::read(&file)?)?
         } else {
             json!({})
         };
@@ -121,7 +121,7 @@ impl Config {
         }
         ensure!(current.is_object(), "Invalid artel.yaml");
         apply(&mut current, &patch);
-        atomic(&file, serde_yaml_ng::to_string(&current)?)?;
+        atomic(&file, yaml_serde::to_string(&current)?)?;
         let mut next = self.clone();
         apply(Arc::make_mut(&mut next.data), &patch);
         Ok(next)

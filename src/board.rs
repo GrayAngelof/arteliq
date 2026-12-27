@@ -79,7 +79,7 @@ pub struct Board {
 
 fn row(r: &Row<'_>) -> rusqlite::Result<Json> {
     let mut obj = json!({});
-    for (i, name) in r.as_ref().column_names().into_iter().enumerate() {
+    for (i, name) in r.as_ref().column_names().enumerate() {
         obj[name] = match r.get_ref(i)? {
             ValueRef::Null => Json::Null,
             ValueRef::Integer(n) => json!(n),
@@ -433,14 +433,14 @@ impl Board {
     pub fn heartbeat(&self, run: i64, turns: u64, calls: u64) -> Result<()> {
         self.conn()?.execute(
             "UPDATE runs SET heartbeat=?,turns=?,tool_calls=? WHERE id=? AND status='running'",
-            params![now(), turns, calls, run],
+            params![now(), i64::try_from(turns)?, i64::try_from(calls)?, run],
         )?;
         Ok(())
     }
     pub fn finish_run(&self, run: i64, status: &str, summary: &str, counters: &Json) -> Result<()> {
-        let n = |key: &str| number(&counters[key]);
+        let n = |key: &str| i64::try_from(number(&counters[key]));
         let changed=self.conn()?.execute("UPDATE runs SET status=?,summary=?,ended_at=?,turns=?,tool_calls=?,tokens_in=?,tokens_out=?,cost_usd=? WHERE id=? AND status='running'",
-            params![status,summary,now(),n("turns"),n("tool_calls"),n("tokens_in"),n("tokens_out"),counters["cost_usd"].as_f64().unwrap_or_default(),run])?;
+            params![status,summary,now(),n("turns")?,n("tool_calls")?,n("tokens_in")?,n("tokens_out")?,counters["cost_usd"].as_f64().unwrap_or_default(),run])?;
         ensure!(changed == 1, "No running attempt {run}");
         let mut event = counters.clone();
         merge(
@@ -551,6 +551,16 @@ mod tests {
         });
         assert_eq!(wins, 1);
         let run = b.start_run("a", "w")?;
+        assert!(b.heartbeat(run, u64::MAX, 3).is_err());
+        assert!(
+            b.finish_run(
+                run,
+                "submitted",
+                "oversized",
+                &json!({"tokens_in":u64::MAX})
+            )
+            .is_err()
+        );
         b.heartbeat(run, 2, 3)?;
         assert_eq!(b.stale_runs(-1.0)?.len(), 1);
         b.finish_run(run, "submitted", "ok", &json!({"turns":4,"tokens_in":123}))?;

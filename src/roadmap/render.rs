@@ -131,7 +131,7 @@ impl Roadmap {
         out.push_str("</section>\n");
         let snapshot = yaml(&self.repo, "harnesses.yaml")?;
         if let Some(s) = snapshot["snapshot"].as_str() {
-            let date: NaiveDate = s.parse()?;
+            let date: Date = s.parse()?;
             writeln!(
                 &mut out,
                 "<section><h2>Сравнение проектов на {date}</h2><p>Значимость учитывает популярность, активность, цитирование в подборках и происхождение идей. Это исторический срез. Показатель не измеряет качество выпуска Arteliq.</p>"

@@ -311,7 +311,7 @@ impl Policy {
             if !file.exists() {
                 continue;
             }
-            let data: Json = serde_yaml_ng::from_slice(&read_limited(&file, 1024 * 1024)?)
+            let data: Json = yaml_serde::from_slice(&read_limited(&file, 1024 * 1024)?)
                 .context("Invalid policy.yaml")?;
             if data.is_null() {
                 continue;

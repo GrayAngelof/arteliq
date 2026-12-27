@@ -2,7 +2,7 @@
 //! comments. A concurrent manual edit causes a conflict rather than being overwritten.
 use crate::{Json, Result, util::*};
 use anyhow::{Context, ensure};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -21,7 +21,7 @@ fn yaml(repo: &Path, file: &str) -> Result<Json> {
     if !path.try_exists()? {
         return Ok(Json::Null);
     }
-    serde_yaml_ng::from_str(&fs::read_to_string(&path)?).with_context(|| format!("invalid {file}"))
+    yaml_serde::from_str(&fs::read_to_string(&path)?).with_context(|| format!("invalid {file}"))
 }
 fn title_id(it: &Json) -> &str {
     string(&it["id"])
@@ -46,7 +46,7 @@ impl Roadmap {
         let path = beneath(repo, "roadmap.yaml")?;
         let original =
             fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
-        let data = serde_yaml_ng::from_str(&original)?;
+        let data = yaml_serde::from_str(&original)?;
         check(&data)?;
         Ok(Self {
             repo: repo.to_owned(),
@@ -115,7 +115,7 @@ impl Roadmap {
             .join("\n")
     }
     fn save(&mut self, raw: String, expected: Json) -> Result<()> {
-        let data: Json = serde_yaml_ng::from_str(&raw)?;
+        let data: Json = yaml_serde::from_str(&raw)?;
         check(&data)?;
         ensure!(
             data == expected,
@@ -164,7 +164,7 @@ impl Roadmap {
             .position(|s| {
                 let t = s.trim_start();
                 if t.starts_with("- {") {
-                    return serde_yaml_ng::from_str::<Json>(t).is_ok_and(|v| v[0]["id"] == id);
+                    return yaml_serde::from_str::<Json>(t).is_ok_and(|v| v[0]["id"] == id);
                 }
                 t.strip_prefix("- id:")
                     .is_some_and(|x| x.trim().trim_matches(['\'', '"']) == id)
@@ -227,7 +227,7 @@ impl Roadmap {
         if !header.is_empty() {
             raw.push_str(&format!("\n\n  # {}", header.replace(['\r', '\n'], " ")))
         }
-        for line in serde_yaml_ng::to_string(&items)?.lines() {
+        for line in yaml_serde::to_string(&items)?.lines() {
             raw.push_str("\n  ");
             raw.push_str(line)
         }
@@ -250,12 +250,14 @@ impl Roadmap {
             &path,
             format!(
                 "# Repositories examined by arteliq absorb and arteliq evolve --cycle.\n{}",
-                serde_yaml_ng::to_string(&entries)?
+                yaml_serde::to_string(&entries)?
             ),
         )
     }
     pub fn study(&self, n: usize) -> Result<Vec<Json>> {
-        let day = chrono::Utc::now().date_naive();
+        let day = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date();
         let mut seen: HashSet<_> = array(&yaml(&self.repo, "studied.yaml")?)
             .iter()
             .map(|h| string(&h["repo"]).to_lowercase())
@@ -315,18 +317,20 @@ impl Roadmap {
         Ok(picked)
     }
 }
-pub fn significance(h: &Json, day: NaiveDate) -> Json {
+pub fn significance(h: &Json, day: Date) -> Json {
     let m = &h["metrics"];
     let log = |key: &str, cap: f64| {
         (number(&m[key]).max(1) as f64).log10().min(cap.log10()) / cap.log10()
     };
     let day_score = string(&m["pushed"])
         .get(..10)
-        .and_then(|s| s.parse::<NaiveDate>().ok())
-        .map_or(0., |d| match (day - d).num_days() {
-            ..=30 => 10.,
-            31..=120 => 5.,
-            _ => 0.,
+        .and_then(|s| s.parse::<Date>().ok())
+        .map_or(0., |d| {
+            match day.since(d).expect("valid civil dates").get_days() {
+                ..=30 => 10.,
+                31..=120 => 5.,
+                _ => 0.,
+            }
         });
     let origin = match string(&h["origin"]) {
         "originator" => 35.,

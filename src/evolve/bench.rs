@@ -53,7 +53,7 @@ pub fn load(dir: &Path, only: &[String]) -> Result<Vec<Task>> {
         if !path.exists() {
             continue;
         }
-        let spec: Json = serde_yaml_ng::from_slice(&read_limited(&path, 512 * 1024)?)?;
+        let spec: Json = yaml_serde::from_slice(&read_limited(&path, 512 * 1024)?)?;
         let id = string(&spec["id"]);
         ensure!(
             component(id)

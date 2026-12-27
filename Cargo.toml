@@ -2,11 +2,11 @@
 name = "arteliq"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
+publish = false
 license = "Apache-2.0"
 repository = "https://github.com/MisterReds/arteliq"
 description = "Local multi-agent project runner with a dependency board and independent review"
-include = ["src/**", "ui/**", "data/**", "tests/**", "README.md", "LICENSE", "NOTICE", "Cargo.*"]
 
 [dependencies]
 anyhow = "1"
@@ -15,8 +15,7 @@ base64 = "0.22"
 cap-std = "3.4"
 csv = "1"
 percent-encoding = "2"
-chrono-tz = "0.10"
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 fancy-regex = "0.16"
 ctrlc = { version = "3", features = ["termination"] }
@@ -31,12 +30,12 @@ mime_guess = "2"
 rand = "0.9"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "multipart", "socks", "system-proxy"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 scrypt = { version = "0.11", default-features = false }
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
-serde_yaml_ng = "0.10"
+yaml_serde = "0.10.7"
 sha2 = "0.10"
 shell-words = "1"
 subtle = "2"
@@ -47,7 +46,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
 url = "2"
 walkdir = "2"
-zip = { version = "4", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [profile.dev]
 debug = 0

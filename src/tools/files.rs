@@ -211,7 +211,7 @@ impl Context {
             Some("json") => serde_json::from_str::<Json>(&new)
                 .err()
                 .map(|e| e.to_string()),
-            Some("yaml" | "yml") => serde_yaml_ng::from_str::<Json>(&new)
+            Some("yaml" | "yml") => yaml_serde::from_str::<Json>(&new)
                 .err()
                 .map(|e| e.to_string()),
             _ => None,

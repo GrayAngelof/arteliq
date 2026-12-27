@@ -22,7 +22,7 @@ use std::{
 };
 
 static CATALOGUE: LazyLock<Json> = LazyLock::new(|| {
-    serde_yaml_ng::from_str(include_str!("../data/tools.yaml")).expect("bundled catalogue")
+    yaml_serde::from_str(include_str!("../data/tools.yaml")).expect("bundled catalogue")
 });
 fn platform() -> String {
     let arch = if OS == "macos" && ARCH == "aarch64" {

@@ -288,10 +288,10 @@ impl Project {
         let identity = json!({"name":p.name,"role":p.role,"model":p.model,"effort":p.effort,"skills":p.skills});
         let old = dir.join("IDENTITY.md");
         if old.is_file() {
-            let prev: Json = serde_yaml_ng::from_slice(&fs::read(&old)?)?;
+            let prev: Json = yaml_serde::from_slice(&fs::read(&old)?)?;
             ensure!(prev["name"] == p.name, "Duplicate worker slug");
         }
-        atomic(&old, serde_yaml_ng::to_string(&identity)?)?;
+        atomic(&old, yaml_serde::to_string(&identity)?)?;
         let soul = if p.soul.trim().is_empty() {
             "A careful, relentless professional."
         } else {
@@ -332,7 +332,7 @@ impl Project {
         let Some(id) = files["IDENTITY.md"].as_str() else {
             return Ok(None);
         };
-        let mut p: Persona = serde_yaml_ng::from_str(id)?;
+        let mut p: Persona = yaml_serde::from_str(id)?;
         p.soul = string(&files["SOUL.md"]).to_owned();
         p.rules = string(&files["RULES.md"])
             .lines()

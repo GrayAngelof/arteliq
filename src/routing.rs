@@ -10,7 +10,6 @@ use crate::{
     util::*,
 };
 use anyhow::{Context, ensure};
-use chrono::{Days, Utc};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
@@ -104,12 +103,12 @@ pub fn retry_at(text: &str) -> Option<f64> {
                 0
             }
     }
-    let n = Utc::now();
-    let mut t = n.date_naive().and_hms_opt(h, minute, 0)?.and_utc();
-    if t <= n {
-        t = t.checked_add_days(Days::new(1))?;
+    if h >= 24 || minute >= 60 {
+        return None;
     }
-    Some(t.timestamp() as f64)
+    let n = now();
+    let t = n - n.rem_euclid(86_400.) + f64::from(h * 3600 + minute * 60);
+    Some(if t > n { t } else { t + 86_400. })
 }
 pub fn note_limit(p: &Project, runtime: &str, err: &str) -> Result<()> {
     if classify(err) == "limit" {
