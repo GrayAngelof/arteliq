@@ -321,9 +321,16 @@ impl Suite<'_> {
             !out.try_exists()?,
             "refusing to mix two suites in one directory"
         );
+        let cfg = self.pinned()?;
+        if cfg.value("provider") != "scripted" {
+            ensure!(
+                crate::sandbox::backend(&cfg, true)?.exe.is_some()
+                    && cfg["sandbox"]["gates"] == true,
+                "Live measurements need an active sandbox for agents and checks"
+            );
+        }
         private_dir(out)?;
         let out = out.canonicalize()?;
-        let cfg = self.pinned()?;
         let mut jobs = vec![];
         for n in 0..self.repeats {
             for task in self.tasks {

@@ -7,12 +7,55 @@ use std::{
 };
 fn main() {
     let args = env::args().collect::<Vec<_>>();
+    let sub = args.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
+    match sub.as_slice() {
+        ["--version"] => {
+            println!("fixture 1.0");
+            return;
+        }
+        ["--help"] => {
+            println!("--model sonnet");
+            return;
+        }
+        ["login", "status"] => {
+            println!("Logged in using ChatGPT");
+            return;
+        }
+        ["auth", "status"] => {
+            println!(
+                r#"{{"loggedIn":true,"authMethod":"claude.ai","contact":"private@example.invalid"}}"#
+            );
+            return;
+        }
+        ["login", "--device-auth"] => {
+            println!("https://example.invalid/device\nDEMO-1234\nexpires in 15 minutes");
+            std::io::stdout().flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(18));
+            return;
+        }
+        ["auth", "login", "--claudeai"] => {
+            println!("https://example.invalid/oauth/authorize?test=1\nunused-diagnostic");
+            std::io::stdout().flush().unwrap();
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            if line.trim() != "synthetic" {
+                eprintln!("unused-diagnostic");
+                std::process::exit(3)
+            }
+            return;
+        }
+        ["logout"] | ["auth", "logout"] => {
+            println!("fixture complete");
+            return;
+        }
+        _ => {}
+    }
     let value = |key: &str| args[1 + args.iter().position(|s| s == key).unwrap()].as_str();
     let scenario = value("--fixture");
-    if scenario=="masked"{
-        let dir=PathBuf::from(value("--hidden"));
+    if scenario == "masked" {
+        let dir = PathBuf::from(value("--hidden"));
         assert!(fs::read(dir.join("hidden.rs")).is_err());
-        assert!(fs::write(dir.join("attempt"),"unexpected").is_err());
+        assert!(fs::write(dir.join("attempt"), "unexpected").is_err());
     }
     let codex = args[1] == "exec";
     let resumed = args.iter().any(|s| s == "resume");

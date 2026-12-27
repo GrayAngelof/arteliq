@@ -27,8 +27,12 @@ struct Dashboard {
 }
 impl Dashboard {
     fn new(remote: bool) -> Result<Self> {
+        Self::with_options(remote, json!({}))
+    }
+    fn with_options(remote: bool, options: Json) -> Result<Self> {
         let d = tempfile::tempdir()?;
-        let cfg=Config::at(d.path().to_owned(),None)?.override_with(json!({"provider":"scripted","runtime":"native","sandbox":{"mode":"off","require":false},"backoff_base_s":0,"embeddings":{"backend":"off"}}));
+        let cfg=Config::at(d.path().to_owned(),None)?.override_with(json!({"provider":"scripted","runtime":"native","sandbox":{"mode":"off","require":false},"backoff_base_s":0,"embeddings":{"backend":"off"},"codex":{"binary":d.path().join("missing-codex"),"home":d.path().join("fixture-home")},"claude_code":{"binary":d.path().join("missing-claude")}}));
+        let cfg = cfg.override_with(options);
         let stop = Stop::default();
         let server = Server::bind(cfg.clone(), Some("127.0.0.1"), 0, remote, stop.clone())?;
         let url = format!("http://{}", server.address());
@@ -279,3 +283,151 @@ fn preview_requires_exact_confirmation_and_stops_with_dashboard() -> Result<()> 
 #[cfg(unix)]
 #[path = "dashboard/browser.rs"]
 mod browser;
+
+#[test]
+fn provider_settings_are_persistent_but_invalid_updates_are_atomic() -> Result<()> {
+    let d = Dashboard::new(false)?;
+    for path in [
+        "/api/ready",
+        "/api/analytics",
+        "/api/registry",
+        "/api/evolution",
+        "/api/portfolio",
+        "/api/skills",
+        "/api/plugins",
+        "/api/telegram",
+        "/api/update",
+        "/api/providers",
+        "/api/providers/models?runtime=claude_code",
+        "/api/providers/codex/login",
+        "/api/providers/claude/login",
+    ] {
+        let reply = d.get(path).send()?;
+        assert!(reply.status().is_success(), "{path} {}", reply.status());
+        let v = reply.json::<Json>()?;
+        assert!(!v.is_null(), "{path}");
+    }
+    let post = |path: &str, data: Json| -> Result<Json> {
+        Ok(d.post(&format!("/api/providers/{path}"), data)
+            .send()?
+            .error_for_status()?
+            .json()?)
+    };
+    let routing = json!({"runtime":"native","runtime_by_role":{"worker":"codex"},"models":{"codex":"fixture-only"},"efforts":{"codex":"medium"}});
+    assert_eq!(
+        post("routing", routing)?["runtime_by_role"]["worker"],
+        "codex"
+    );
+    assert_eq!(
+        post("timezone", json!({"timezone":"Asia/Sakhalin"}))?["effective"],
+        "Asia/Sakhalin"
+    );
+    post("embeddings", json!({"backend":"off","dim":512}))?;
+    arteliq::routing::mark(&d.cfg, "codex", arteliq::util::now() + 1800.)?;
+    assert_eq!(post("unlimit/codex", json!({}))?["ok"], true);
+    assert!(arteliq::routing::limits(&d.cfg).get("codex").is_none());
+    let file = d.cfg.home.join("artel.yaml");
+    let original = fs::read(&file)?;
+    for (path, data) in [
+        ("routing", json!({"runtime":"does-not-exist"})),
+        ("timezone", json!({"timezone":"../Bogus"})),
+        ("embeddings", json!({"dim":"-2"})),
+        ("claude/code", json!({"code":"not-a-challenge"})),
+        ("install/unknown", json!({})),
+        ("uninstall/unknown", json!({})),
+    ] {
+        let response = d.post(&format!("/api/providers/{path}"), data).send()?;
+        assert!(!response.status().is_success(), "{path}");
+        assert_eq!(fs::read(&file)?, original);
+    }
+    assert_eq!(post("codex/cancel", json!({}))?["phase"], "idle");
+    assert_eq!(post("claude/cancel", json!({}))?["phase"], "idle");
+    let saved = Config::at(d.cfg.home.clone(), None)?;
+    assert_eq!(saved["runtime_by_role"]["worker"], "codex");
+    assert_eq!(saved["codex"]["model"], "fixture-only");
+    assert_eq!(saved["ui"]["timezone"], "Asia/Sakhalin");
+    assert_eq!(saved["embeddings"]["dim"], 512);
+    Ok(())
+}
+#[test]
+fn local_diagnosis_and_reports_require_no_external_calls() -> Result<()> {
+    let d = Dashboard::new(false)?;
+    let settings = json!({"github":"off","telegram":false});
+    let saved: Json = d
+        .post("/api/reports/settings", settings.clone())
+        .send()?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(saved, settings);
+    assert_eq!(d.get("/api/reports/no-such-report").send()?.status(), 404);
+    let cfg = Config::at(d.cfg.home.clone(), None)?;
+    let r = arteliq::reports::record(
+        &cfg,
+        "test",
+        "local-only",
+        "sk-example1234567890123456789",
+        None,
+    )?;
+    let path = format!("/api/reports/{}", r["id"].as_str().unwrap());
+    let report: Json = d.get(&path).send()?.error_for_status()?.json()?;
+    assert!(report["markdown"].as_str().unwrap().contains("local-only"));
+    assert!(!report.to_string().contains("example1234567890"));
+    let job = d
+        .post(
+            "/api/doctor",
+            json!({"problem":"network is unreachable","model":false}),
+        )
+        .send()?
+        .error_for_status()?
+        .json::<Json>()?;
+    let addr = format!("/api/doctor/{}", job["id"].as_str().unwrap());
+    let start = Instant::now();
+    loop {
+        let reply = d.get(&addr).send()?.error_for_status()?.json::<Json>()?;
+        if reply["phase"] == "done" {
+            assert!(reply["report"]["cause"].is_string());
+            break;
+        }
+        assert!(
+            reply["phase"] == "running" && start.elapsed() < Duration::from_secs(10),
+            "{reply}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+#[test]
+fn browser_chat_proposals_cannot_be_confirmed_twice() -> Result<()> {
+    let d = Dashboard::with_options(
+        false,
+        json!({"scripted":{"chat_actions":[{"type":"stop_result","project":"demo"},{"type":"start_result","project":"demo"}]}}),
+    )?;
+    let p = Project::create(&d.cfg, "demo", Default::default())?;
+    fs::write(p.shared.join("index.html"), "<h1>sample</h1>")?;
+    let answer = d
+        .post("/api/chat", json!({"message":"Что с demo?"}))
+        .send()?
+        .error_for_status()?
+        .json::<Json>()?;
+    assert_eq!(
+        answer["proposed"].as_array().map(Vec::len),
+        Some(2),
+        "{answer}"
+    );
+    let proposal = json!({"id":answer["proposed"][1]["id"]});
+    assert_eq!(arteliq::result_run::status(&p)?["running"], false);
+    let reply = d
+        .post("/api/chat/confirm", proposal.clone())
+        .send()?
+        .error_for_status()?
+        .json::<Json>()?;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(d.post("/api/chat/confirm", proposal).send()?.status(), 404);
+    let history = d
+        .get("/api/chat/history")
+        .send()?
+        .error_for_status()?
+        .json::<Json>()?;
+    assert!(history["turns"].as_array().unwrap().len() >= 2);
+    Ok(())
+}

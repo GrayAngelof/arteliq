@@ -289,7 +289,9 @@ pub(crate) fn mask_fixtures(cfg: &Config, cmd: Command) -> Result<Command> {
         return Ok(cmd);
     }
     let b = backend(cfg, true)?;
-    let Some(exe) = b.exe else { return Ok(cmd) };
+    let exe = b
+        .exe
+        .context("Hidden fixtures require an active sandbox for the provider client")?;
     let mut dirs = vec![];
     for raw in paths {
         let d = PathBuf::from(raw).canonicalize()?;
@@ -350,6 +352,12 @@ pub fn prepare(
     enabled: bool,
 ) -> Result<(Command, Backend)> {
     let backend = backend(cfg, enabled)?;
+    if cfg.value("provider") != "scripted" && !strings(&cfg["sandbox"]["hidden"]).is_empty() {
+        ensure!(
+            backend.exe.is_some(),
+            "Hidden fixtures require an active sandbox for shell commands"
+        );
+    }
     ensure!(!argv.is_empty(), "Command required");
     let cwd = cwd.canonicalize()?;
     let mut cmd = if let Some(exe) = backend.exe.as_deref() {
@@ -442,6 +450,19 @@ impl Shell<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_fixtures_are_never_exposed_on_fallback() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let cfg = Config::at(d.path().join("data"), None)?
+            .override_with(json!({"provider":"test","sandbox":{"mode":"off","hidden":[d.path()]}}));
+        assert!(mask_fixtures(&cfg, Command::new("fake-client")).is_err());
+        for gates in [true, false] {
+            assert!(prepare(&cfg, None, d.path(), &[], &["test".into()], gates).is_err());
+        }
+        let c = cfg.override_with(json!({"sandbox":{"hidden":[]}}));
+        assert!(mask_fixtures(&c, Command::new("fake-client")).is_ok());
+        Ok(())
+    }
     #[test]
     fn explicit_missing_refuses() -> Result<()> {
         let t = tempfile::tempdir()?;

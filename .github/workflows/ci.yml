@@ -22,13 +22,18 @@ env:
 jobs:
   quality:
     name: Rust checks, coverage, browser and dependencies
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install and verify the Linux isolation backend
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-ipc --unshare-net -- /usr/bin/true
       - name: Prepare pinned Rust tools
         shell: bash
         run: |
@@ -84,22 +89,35 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
           rustc -vV | grep -F "host: $EXPECTED_ARCH-"
           cargo build --locked --release --bin arteliq --example distribute --example startup
-      - name: Verify the installation, launch a dashboard without PATH and build the wheel
+      - name: Check empty PATH and package platform assets
+        timeout-minutes: 4
         run: |
           set -euo pipefail
           suffix=''
           if [[ "$RUNNER_OS" == Windows ]]; then suffix='.exe'; fi
+          echo "SUFFIX=$suffix" >> "$GITHUB_ENV"
+          echo "ARTEL_HOME=$RUNNER_TEMP/profile" >> "$GITHUB_ENV"
           bin="target/release/arteliq$suffix"
-          opts=()
+          opts=(--out dist)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then opts+=(--tag "$GITHUB_REF_NAME"); fi
           "target/release/examples/distribute$suffix" "$bin" "${opts[@]}"
-          export ARTEL_HOME="$RUNNER_TEMP/profile"
-          "$bin" install --bin-dir "smoke bin" --port 8799
-          "smoke bin/artel$suffix" --version
-          "smoke bin/arteliq$suffix" providers --json > providers.json
-          "smoke bin/arteliq$suffix" run "Make a report" --provider scripted --runtime native
-          "smoke bin/arteliq$suffix" status --json
-          "target/release/examples/startup$suffix" "smoke bin/arteliq$suffix" 3
+      - name: Install both commands and list providers
+        timeout-minutes: 3
+        run: |
+          set -euxo pipefail
+          "target/release/arteliq$SUFFIX" install --bin-dir "smoke bin" --port 8799
+          "smoke bin/artel$SUFFIX" --version
+          "smoke bin/arteliq$SUFFIX" providers --json > providers.json
+      - name: Verify scripted delivery
+        timeout-minutes: 3
+        run: |
+          set -euxo pipefail
+          "smoke bin/arteliq$SUFFIX" run "Make a report" --name smoke --provider scripted --runtime native
+          "smoke bin/arteliq$SUFFIX" status --json
+          grep -q VERIFIED "$ARTEL_HOME/projects/smoke/shared/report.md"
+      - name: Start and reuse the dashboard without PATH
+        timeout-minutes: 3
+        run: '"target/release/examples/startup$SUFFIX" "smoke bin/arteliq$SUFFIX" 3'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.os }}

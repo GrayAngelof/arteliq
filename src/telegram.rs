@@ -491,6 +491,67 @@ mod tests {
         ))
     }
     #[test]
+    fn project_numbers_are_bound_to_the_last_list_and_private_owner() -> Result<()> {
+        let (_d, mut bot) = setup()?;
+        let c = bot.runner.config();
+        let code = new_code(&c)?;
+        assert!(bot.handle(7, 7, &format!("/pair {code}"), true)?.is_null());
+        assert_eq!(status(&c)?["paired"], 0);
+        let response = bot.handle(7, 7, &format!("/pair@Arteliq {code}"), false)?;
+        assert!(string(&response["text"]).contains("/projects"));
+        assert!(string(&bot.handle(7, 7, "/projects", false)?["text"]).contains("пока нет"));
+        let a = Project::create(&c, "First project", Create::default())?;
+        let id = a.board.add(crate::board::NewTask::work("Verify result"))?;
+        a.board
+            .update(&id, json!({"status":"blocked","needs_human":true}))?;
+        a.set(json!({"status":"waiting_human","blocked_reason":"Choose a colour"}))?;
+        assert!(bot.handle(7, 7, "/p 1", false).is_err());
+        let listing = bot.handle(7, 7, "/projects", false)?;
+        assert!(string(&listing["text"]).contains(&a.slug), "{listing}");
+        let _new = Project::create(&c, "Later project", Create::default())?;
+        let status = bot.handle(7, 7, "/p 1", false)?;
+        assert!(string(&status["text"]).contains("Verify result"));
+        assert!(string(&status["text"]).contains("Choose a colour"));
+        assert!(bot.handle(7, 7, "/p 2", false).is_err());
+        let id2 = a
+            .board
+            .add(crate::board::NewTask::work("Second question"))?;
+        a.board
+            .update(&id2, json!({"status":"blocked","needs_human":true}))?;
+        assert!(bot.handle(7, 7, "/answer 1 green", false).is_err());
+        assert_eq!(a.board.work(&["blocked"])?.len(), 2);
+        assert!(bot.handle(7, 9, "/stop 1", false)?.is_null());
+        let v = bot.handle(7, 7, "/stop 1", false)?;
+        assert!(string(&v["text"]).contains("остановлен"));
+        bot.runner.close();
+        Ok(())
+    }
+    #[test]
+    fn stale_and_forged_buttons_never_initiate_an_update() -> Result<()> {
+        let (_d, mut bot) = setup()?;
+        let c = bot.runner.config();
+        assert!(pair(&c, 4, 4, &new_code(&c)?)?);
+        for (key, age) in [("invalid", 0), ("confirm", 601)] {
+            bot.updates.insert(
+                4,
+                (
+                    "confirm".into(),
+                    "v99.0.0".into(),
+                    Instant::now() - Duration::from_secs(age),
+                ),
+            );
+            assert!(bot.handle(4, 9, "update:confirm", true)?.is_null());
+            assert!(bot.updates.contains_key(&4));
+            let response = bot.handle(4, 4, &format!("update:{key}"), true)?;
+            assert!(string(&response["text"]).contains("устарело"));
+            assert!(bot.updates.is_empty());
+        }
+        assert!(bot.handle(4, 4, "/new x", true)?.is_null());
+        assert!(bot.runner.portfolio()?.is_empty());
+        bot.runner.close();
+        Ok(())
+    }
+    #[test]
     fn only_the_paired_private_owner_can_act() -> Result<()> {
         let (_d, mut b) = setup()?;
         let c = b.runner.config();

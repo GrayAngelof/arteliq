@@ -112,18 +112,82 @@ fn claude_charges_cache_writes_and_uses_private_mcp_config() -> Result<()> {
 #[test]
 fn provider_builtins_cannot_read_the_hidden_tests() -> Result<()> {
     let probe = tempfile::tempdir()?;
-    let c = Config::at(probe.path().join("home"), None)?;
-    if arteliq::sandbox::backend(&c, true).is_err() {
-        return Ok(());
-    }
+    let c = Config::at(probe.path().join("home"), None)?
+        .override_with(json!({"sandbox":{"mode":"bwrap","require":true}}));
+    let available = arteliq::sandbox::backend(&c, true).is_ok();
     for rt in ["codex", "claude_code"] {
         let (t, _, out) = invoke(rt, "masked", 0)?;
-        assert_eq!(out.name(), "review_verdict", "{out:?}");
+        if available {
+            assert_eq!(out.name(), "review_verdict", "{out:?}");
+        } else {
+            assert_eq!(out.status, "error", "{out:?}");
+            assert!(out.error.contains("Sandbox unavailable"), "{out:?}");
+            assert_eq!(out.tool_calls, 0);
+        }
         assert_eq!(
             std::fs::read_to_string(t.path().join("sealed tests/hidden.rs"))?,
             "unreadable"
         );
         assert!(!t.path().join("sealed tests/attempt").exists());
+    }
+    Ok(())
+}
+
+fn fake_accounts() -> Result<(tempfile::TempDir, Config)> {
+    let d = tempfile::tempdir()?;
+    let c = Config::at(d.path().join("profile"), None)?.override_with(json!({
+        "codex":{"binary":provider(),"home":d.path().join("cli-home")},
+        "claude_code":{"binary":provider()},
+        "runtime":"auto","provider":"offline-fixture"
+    }));
+    Ok((d, c))
+}
+#[test]
+fn provider_state_uses_only_the_client_status_and_exposes_no_profile_details() -> Result<()> {
+    let (_d, c) = fake_accounts()?;
+    for (rt, method) in [("codex", "ChatGPT"), ("claude_code", "подписка Claude")] {
+        let status = routing::cli_status(&c, rt, true);
+        assert_eq!(status["logged_in"], true, "{status}");
+        assert_eq!(status["method"], method);
+        assert_eq!(status["version"], "fixture 1.0");
+        assert!(!status.to_string().contains("private@example.invalid"));
+        assert_eq!(arteliq::providers::logout(&c, rt)?["ok"], true);
+    }
+    assert!(arteliq::providers::login_command(&c, "native").is_err());
+    assert!(arteliq::providers::logout(&c, "native").is_err());
+    Ok(())
+}
+#[test]
+fn cancel_device_flow_and_clear_the_challenge() -> Result<()> {
+    let (_d, c) = fake_accounts()?;
+    let login = arteliq::providers::Login::default();
+    assert_eq!(login.state()["phase"], "idle");
+    let waiting = login.start(&c, "codex")?;
+    assert_eq!(waiting["phase"], "waiting", "{waiting}");
+    assert_eq!(waiting["code"], "DEMO-1234");
+    assert_eq!(login.state(), waiting);
+    assert_eq!(login.start(&c, "codex")?, waiting);
+    assert_eq!(login.cancel(), json!({"phase":"cancelled"}));
+    assert!(login.submit("synthetic").is_err());
+    assert!(login.state().get("code").is_none());
+    Ok(())
+}
+#[test]
+fn subscription_client_receives_exactly_one_line_and_diagnostics_remain_private() -> Result<()> {
+    let (_d, c) = fake_accounts()?;
+    let login = arteliq::providers::Login::default();
+    for (line, phase) in [("not-valid", "error"), ("synthetic", "done")] {
+        let v = login.start(&c, "claude_code")?;
+        assert_eq!(v["phase"], "waiting", "{v}");
+        assert!(!v.to_string().contains("unused-diagnostic"));
+        assert!(login.submit("line\nbreak").is_err());
+        assert!(login.submit("").is_err());
+        assert_eq!(login.state()["phase"], "waiting");
+        let result = login.submit(line)?;
+        assert_eq!(result["phase"], phase, "{result}");
+        assert!(result.get("url").is_none());
+        assert!(!result.to_string().contains("unused-diagnostic"));
+        assert!(login.submit(line).is_err());
     }
     Ok(())
 }

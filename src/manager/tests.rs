@@ -391,3 +391,84 @@ fn idle_first_attempt_recovers_once() -> Result<()> {
     assert_eq!(p.board.work(&["done"])?[0]["attempts"], 1);
     Ok(())
 }
+
+#[test]
+fn worker_network_probe_uses_the_configured_loopback_endpoint_and_preserves_work() -> Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let (_t, p) = setup(
+        "Network",
+        json!({"providers":{"scripted":{"base_url":format!("http://{addr}/v1")}},"network_probe_s":0.02}),
+    )?;
+    let id = p.board.add(NewTask::work("Work"))?;
+    p.board.refresh()?;
+    assert!(p.board.claim(&id, "alice")?);
+    fs::write(p.shared.join("work.txt"), "unfinished")?;
+    let stop = Stop::default();
+    let mut manager = Manager::new(&p, &stop);
+    let mut failure = Outcome {
+        status: "error".into(),
+        runtime: "native".into(),
+        error: "failed assertion".into(),
+        ..Default::default()
+    };
+    assert!(!manager.outage(&failure, "worker", Some(&id))?);
+    assert_eq!(p.board.get(&id)?["status"], "running");
+    failure.error = "connection refused".into();
+    assert!(manager.outage(&failure, "worker", Some(&id))?);
+    assert_eq!(p.board.get(&id)?["status"], "ready");
+    assert!(p.meta()?["network_wait"].is_null());
+    assert_eq!(count(&p, "manager/network_wait"), 1);
+    assert_eq!(
+        events(&p, "manager/network_back")[0]["probe"],
+        addr.to_string()
+    );
+    assert_eq!(fs::read_to_string(p.shared.join("work.txt"))?, "unfinished");
+    Ok(())
+}
+#[test]
+fn quota_fallback_and_backoff_do_not_cost_an_extra_attempt() -> Result<()> {
+    let (_t, p) = setup("Limits", json!({}))?;
+    let id = p.board.add(NewTask::work("Waiting worker"))?;
+    let stop = Stop::default();
+    let mut manager = Manager::new(&p, &stop);
+    let mut limited = Outcome {
+        status: "limited".into(),
+        runtime: "codex".into(),
+        error: "429".into(),
+        ..Default::default()
+    };
+    assert!(manager.outage(&limited, "worker", Some(&id))?);
+    assert_eq!(count(&p, "manager/provider_switch"), 1);
+    let deadline = now() + 60.;
+    routing::mark(&p.config, "native", deadline)?;
+    limited.runtime = "native".into();
+    assert!(manager.outage(&limited, "worker", Some(&id))?);
+    let t = p.board.get(&id)?;
+    assert_eq!(t["status"], "ready");
+    assert!(t["backoff_until"].as_f64().unwrap() >= deadline);
+    assert!(!p.board.claim(&id, "bob")?);
+    assert_eq!(count(&p, "manager/provider_limit"), 1);
+    assert!(p.board.runs()?.is_empty());
+    stop.cancel();
+    assert!(manager.outage(&limited, "manager", None)?);
+    assert_eq!(count(&p, "manager/provider_limit"), 1);
+    Ok(())
+}
+#[test]
+fn retrying_a_review_obeys_the_remaining_time_budget() -> Result<()> {
+    let (_t, p) = setup("Limits", json!({"budgets":{"max_hours":0.001}}))?;
+    let stop = Stop::default();
+    let mut manager = Manager::new(&p, &stop);
+    manager.start = Instant::now() - Duration::from_secs(20);
+    let limited = Outcome {
+        status: "limited".into(),
+        runtime: "native".into(),
+        error: "429".into(),
+        ..Default::default()
+    };
+    assert!(manager.outage(&limited, "reviewer", None)?);
+    assert_eq!(manager.pause.unwrap().0, "paused_budget");
+    assert_eq!(count(&p, "manager/budget_exhausted"), 1);
+    Ok(())
+}

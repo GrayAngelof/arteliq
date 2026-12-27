@@ -180,27 +180,21 @@ fn main() -> Result<()> {
     cargo(&["test", "--locked", "--manifest-path", "browser/Cargo.toml"])?;
     if opt.coverage || opt.ci {
         let file = dir.join("coverage.json");
-        cargo(&["llvm-cov", "--locked", "--all-targets", "--no-report"])?;
-        if opt.browser || opt.ci {
-            cargo(&[
-                "llvm-cov",
-                "--locked",
-                "--no-clean",
-                "--no-report",
-                "--test",
-                "dashboard",
-                "browser_workflow",
-                "--",
-                "--ignored",
-            ])?;
-        }
-        cargo(&[
+        // A previous test binary can otherwise be counted a second time
+        // after a dependency or feature change.
+        cargo(&["llvm-cov", "clean", "--workspace", "--locked"])?;
+        let mut args = vec![
             "llvm-cov",
-            "report",
+            "--locked",
+            "--all-targets",
             "--json",
             "--output-path",
             file.to_str().context("Invalid coverage path")?,
-        ])?;
+        ];
+        if opt.browser || opt.ci {
+            args.extend(["--", "--include-ignored"])
+        }
+        cargo(&args)?;
         coverage::check(&dir, &file, &functions, base.as_deref())?;
     } else {
         cargo(&["test", "--all-targets", "--locked"])?;
@@ -210,9 +204,9 @@ fn main() -> Result<()> {
                 "--locked",
                 "--test",
                 "dashboard",
-                "browser_workflow",
                 "--",
                 "--ignored",
+                "browser_workflow",
             ])?;
         }
     }
