@@ -237,3 +237,25 @@ def test_update_does_not_use_a_stale_tracking_ref_after_fetch_failure(repos):
     with pytest.raises(UpdateError, match="fetch"):
         up.apply(verify=False)
     assert not (inst / "new.txt").exists()
+
+
+def test_public_cli_check_update_rollback_and_fetch_error(repos, monkeypatch, capsys):
+    from artel import cli, updater
+
+    dev, inst, up = repos
+    monkeypatch.setattr(updater, "Updater", lambda config: up)
+    monkeypatch.setattr(cli, "_cfg", lambda args: {})
+    assert cli.main(["update", "--check"]) == 0
+    assert UP_TO_DATE in capsys.readouterr().out
+    before = g(inst, "rev-parse", "HEAD")
+    target = publish(dev, "new feature", {"roadmap.yaml": ROADMAP.replace("STATUS", "done")})
+    assert cli.main(["update", "--check"]) == 0
+    text = capsys.readouterr().out
+    assert "new feature" in text and "W1-x" in text and g(inst, "rev-parse", "HEAD") == before
+    assert cli.main(["update"]) == 0 and g(inst, "rev-parse", "HEAD") == target
+    assert cli.main(["update", "--rollback"]) == 0 and g(inst, "rev-parse", "HEAD") == before
+    (inst / "roadmap.yaml").write_text("owner edit", encoding="utf-8")
+    assert cli.main(["update"]) == 1 and "cannot update" in capsys.readouterr().out
+    g(inst, "remote", "set-url", "origin", str(inst / "missing"))
+    assert cli.main(["update", "--check"]) == 1
+    assert "fetch failed" in capsys.readouterr().out

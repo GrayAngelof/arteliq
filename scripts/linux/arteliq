@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+here=$(dirname "$(readlink -f "$0")")
+export ARTELIQ_PYTHON="$here/.venv/bin/python"
+if [ ! -x "$ARTELIQ_PYTHON" ] && [ "${1-}" != --version ]; then
+  echo 'Run ./install.sh in the extracted directory first.' >&2
+  exit 1
+fi
+exec "$here/bin/arteliq" "$@"

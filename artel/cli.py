@@ -866,6 +866,17 @@ def cmd_telegram(args) -> int:
         return 0
 
 
+def _print_update_summary(st):
+    from .brand import banner
+
+    print(banner("обновление"))
+    print(f"{st['behind']} new commits on {st['channel']} ({st['current'][:10]} -> {st['remote'][:10]})")
+    for r in st["roadmap_done"]:
+        print(f"  done: {r['id']} — {r['title']} (from {r['from']})")
+    for c in st["commits"][:20]:
+        print(f"  {c['date'][:10]} {c['subject']}")
+
+
 def cmd_update(args) -> int:
     from .updater import UpdateError, Updater
 
@@ -881,14 +892,7 @@ def cmd_update(args) -> int:
         if not st.get("available"):
             print(st.get("reason") or "up to date")
             return 0
-        from .brand import banner
-
-        print(banner("обновление"))
-        print(f"{st['behind']} new commits on {st['channel']} ({st['current'][:10]} -> {st['remote'][:10]})")
-        for r in st["roadmap_done"]:
-            print(f"  done: {r['id']} — {r['title']} (from {r['from']})")
-        for c in st["commits"][:20]:
-            print(f"  {c['date'][:10]} {c['subject']}")
+        _print_update_summary(st)
         if args.check:
             return 0
         if not st["can_update"]:
