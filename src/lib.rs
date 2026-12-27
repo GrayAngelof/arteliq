@@ -15,6 +15,7 @@ pub mod contracts;
 pub mod embeddings;
 pub mod gates;
 pub mod guardian;
+pub mod manager;
 pub mod mcp;
 pub mod net;
 pub mod policy;

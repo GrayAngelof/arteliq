@@ -355,7 +355,12 @@ impl Context {
             "worker/memory",
             json!({"worker":worker.name,"mode":mode,"content":clip(content,2000)}),
         )?;
-        Ok(format!("MEMORY.md {mode}d"))
+        Ok(if mode == "append" {
+            "MEMORY.md appended"
+        } else {
+            "MEMORY.md replaced"
+        }
+        .into())
     }
     fn board(&self, name: &str, a: &Json) -> Result<String> {
         let b = &self.p.board;

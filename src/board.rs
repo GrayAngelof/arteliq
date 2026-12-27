@@ -219,7 +219,15 @@ impl Board {
     pub fn add(&self, t: NewTask) -> Result<String> {
         Ok(self.plan(vec![t])?.remove(0))
     }
-    pub fn plan(&self, mut tasks: Vec<NewTask>) -> Result<Vec<String>> {
+    pub fn plan(&self, tasks: Vec<NewTask>) -> Result<Vec<String>> {
+        self.install(tasks, None)
+    }
+    /// Replace a blocked task and redirect every dependent in the same transaction.
+    pub fn split(&self, id: &str, tasks: Vec<NewTask>) -> Result<Vec<String>> {
+        ensure!(!tasks.is_empty(), "Split cannot remove all work");
+        self.install(tasks, Some(id))
+    }
+    fn install(&self, mut tasks: Vec<NewTask>, old: Option<&str>) -> Result<Vec<String>> {
         for t in &mut tasks {
             t.normalize()?;
         }
@@ -230,8 +238,21 @@ impl Board {
                      params![t.id,t.title,t.body,t.kind,t.assignee,t.priority,json!(t.criteria).to_string(),json!(t.checks).to_string(),t.created_by,now()])?;
             }
             for t in &tasks{for d in &t.depends_on{ insert_dependency(tx,&t.id,d)?; }}
+            if let Some(id) = old {
+                ensure!(tx.execute("UPDATE tasks SET status='cancelled',revision=revision+1,updated_at=? WHERE id=? AND kind='work' AND status='blocked'",params![now(),id])?==1,"Only a blocked task can be split");
+                let deps=values(tx,"SELECT depends_on FROM deps WHERE task_id=?",id)?;
+                let users=values(tx,"SELECT task_id FROM deps WHERE depends_on=?",id)?;
+                tx.execute("DELETE FROM deps WHERE depends_on=?",[id])?;
+                for t in &tasks {
+                    for dep in &deps {insert_dependency(tx,&t.id,dep)?;}
+                    for user in &users {insert_dependency(tx,user,&t.id)?;}
+                }
+            }
             Ok(())
         })?;
+        if let Some(id) = old {
+            self.moved(id, "blocked", "cancelled", "manager")?;
+        }
         for t in &tasks {
             self.log.emit("board/task_created",json!({"task_id":t.id,"title":t.title,"task_kind":t.kind,"assignee":t.assignee,
                 "depends_on":t.depends_on,"criteria":t.criteria,"checks":t.checks,"created_by":t.created_by}))?;

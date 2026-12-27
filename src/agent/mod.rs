@@ -521,7 +521,7 @@ mod tests {
             };
             p.hire(&worker)?;
             ctx.persona = Some(worker);
-            ctx.task = json!({"title":"Write","checks":["test -s report.md"],"attempts":1});
+            ctx.task = json!({"title":"Write","checks":["test -s report.md"],"attempts":0});
         }
         Ok(Invocation::new(
             ctx,

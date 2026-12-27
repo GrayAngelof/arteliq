@@ -27,7 +27,7 @@ fn plan(goal: &str, bad: &str) -> Json {
 }
 fn work(ctx: &ToolContext, turn: u64, op: &Json) -> Vec<Json> {
     let title = string(&ctx.task["title"]);
-    if op["idle_task"] == title && number(&ctx.task["attempts"]) <= 1 {
+    if op["idle_task"] == title && number(&ctx.task["attempts"]) == 0 {
         return vec![text("Thinking without taking action.")];
     }
     if op["repeat_task"] == title {
@@ -102,6 +102,9 @@ impl Scripted {
     pub(super) fn chat(&self, run: &Invocation, turn: u64, messages: &[Json]) -> Result<Response> {
         let ctx = &run.ctx;
         let op = &ctx.p.config["scripted"];
+        if let Some(why) = op["error"][&run.purpose].as_str() {
+            bail!("{why}");
+        }
         let delay = op["delay_s"].as_f64().unwrap_or_default().clamp(0., 120.);
         ctx.stop.sleep(Duration::from_secs_f64(delay))?;
         let prev = messages
