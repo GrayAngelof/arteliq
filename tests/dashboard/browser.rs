@@ -139,6 +139,55 @@ impl Browser {
             thread::sleep(Duration::from_millis(80))
         }
     }
+    // A successful page load alone cannot detect a broken service worker.
+    fn check_offline_assets(&mut self, origin: &str) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let list = self.rpc(
+                "CacheStorage.requestCacheNames",
+                json!({"securityOrigin":origin}),
+            )?;
+            if let Some(found) = list["caches"].as_array().and_then(|a| {
+                a.iter().find(|c| {
+                    c["cacheName"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("arteliq-browser-"))
+                })
+            }) {
+                let entries = self.rpc(
+                    "CacheStorage.requestEntries",
+                    json!({"cacheId":found["cacheId"],"skipCount":0,"pageSize":256}),
+                )?;
+                let urls = entries["cacheDataEntries"]
+                    .as_array()
+                    .context("Missing cache entries")?
+                    .iter()
+                    .filter_map(|e| e["requestURL"].as_str())
+                    .collect::<Vec<_>>();
+                ensure!(
+                    urls.iter()
+                        .all(|url| url.starts_with(&format!("{origin}/static/"))
+                            || *url == format!("{origin}/manifest.webmanifest")),
+                    "Private response written to the asset cache"
+                );
+                if [
+                    "static/dashboard.js",
+                    "static/dashboard_bg.wasm",
+                    "manifest.webmanifest",
+                ]
+                .iter()
+                .all(|name| urls.contains(&format!("{origin}/{name}").as_str()))
+                {
+                    return Ok(());
+                }
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "The service worker did not cache the dashboard"
+            );
+            thread::sleep(Duration::from_millis(85));
+        }
+    }
     fn fill(&mut self, selector: &str, text: &str) -> Result<()> {
         let id = self.wait(selector)?;
         self.rpc("DOM.focus", json!({"nodeId":id}))?;
@@ -169,6 +218,8 @@ fn browser_workflow() -> Result<()> {
     let d = Dashboard::new(false)?;
     let mut b = Browser::start()?;
     b.goto(&d.url)?;
+    b.wait("button[data-act=new]")?;
+    b.check_offline_assets(&d.url)?;
     b.click("button[data-act=new]")?;
     b.fill(
         "#goal",
@@ -203,5 +254,5 @@ fn browser_workflow() -> Result<()> {
     b.wait("#registry-list tbody:empty")?;
     b.click("#chatbtn")?;
     b.wait("#chat-question")?;
-    Ok(())
+    b.check_offline_assets(&d.url)
 }
