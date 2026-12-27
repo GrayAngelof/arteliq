@@ -1,0 +1,103 @@
+{
+  "skip_owners": [
+    "apps",
+    "features",
+    "marketplace",
+    "orgs",
+    "search",
+    "settings",
+    "sponsors",
+    "topics",
+    "user-attachments"
+  ],
+  "rules": [
+    [
+      "list",
+      "awesome|curated list|ecosystem map"
+    ],
+    [
+      "orchestrator",
+      "orchestrat|parallel coding|swarm|kanban|loop runner|task runner|multi-agent|fleet|worktree"
+    ],
+    [
+      "sandbox",
+      "sandbox|execution substrate|microvm|container|firecracker|e2b|daytona"
+    ],
+    [
+      "protocol",
+      "protocol|mcp|a2a|agent contract|tool interface|acp\\b"
+    ],
+    [
+      "eval",
+      "evaluat|benchmark|leaderboard|bench\\b|testing harness|lm-eval"
+    ],
+    [
+      "observability",
+      "observab|tracing|telemetry|agentops|monitor|reliability op"
+    ],
+    [
+      "security",
+      "guardrail|security|govern|fuzz|red.?team|safety"
+    ],
+    [
+      "memory-skills",
+      "memory|context|working.state|skill|knowledge|rag\\b"
+    ],
+    [
+      "devops",
+      "ci/cd|devops|pipeline platform|jenkins|github actions"
+    ],
+    [
+      "framework",
+      "framework|sdk|library|workflow framework|graph"
+    ],
+    [
+      "harness",
+      "harness|coding agent|agent runtime|personal assistant|reference harness|cli agent|terminal agent|autonomous"
+    ]
+  ],
+  "features": {
+    "kanban": "\\bkanban\\b|task board|\\bboard\\b.*\\btask",
+    "task_dag": "\\bdag\\b|dependency graph|depends[_ ]on|blocked[_ ]?by",
+    "worktree": "worktree",
+    "sandbox": "sandbox|docker|container|micro-?vm|firecracker",
+    "skills": "skill\\.md|agent skills|\\bskills?\\b",
+    "self_improve": "self[- ]improv|self[- ]evolv|learns? from|continual learning|auto[- ]?improv|evolv(e|ing) (its|the) (harness|prompt)",
+    "memory": "\\bmemory\\b",
+    "verifier": "verif(y|ier|ication)|\\breviewer\\b|\\baudit|\\bjudge\\b|\\bcritic\\b|quality gate",
+    "goal_loop": "until (it'?s )?(done|complete|finished)|ralph|long[- ]running|long[- ]horizon|autonomous (mode|loop)|keeps? (going|working)",
+    "persona": "\\bsoul\\b|persona|identity\\.md|\\broles?\\b",
+    "multi_project": "multi[- ]project|multiple projects|portfolio|across projects|projects? dashboard",
+    "dashboard": "dashboard|web ui|\\bgui\\b|desktop app",
+    "observability": "opentelemetry|\\botel\\b|tracing|langfuse|observab",
+    "budget": "\\bbudget|cost (control|tracking|limit)|spend",
+    "mcp": "\\bmcp\\b|model context protocol",
+    "agent_messaging": "\\ba2a\\b|agent[- ]to[- ]agent|mailbox|inter[- ]agent|message each other",
+    "human_loop": "human[- ]in[- ]the[- ]loop|approval|approve",
+    "durable_resume": "checkpoint|resum(e|able)|durable|rewind|crash[- ]recover",
+    "best_of_n": "best[- ]of[- ]n|parallel attempts|multiple candidates|tournament|pass@k",
+    "spec_driven": "spec[- ]driven|\\bprd\\b|specification",
+    "plugins": "\\bplugins?\\b|extensions?\\b",
+    "benchmark": "swe-?bench|terminal-?bench|arc-?agi|\\bgaia\\b|tau-?bench",
+    "scheduling": "\\bcron\\b|schedul|heartbeat",
+    "git_pr": "pull request|\\bopen(s)? (a )?prs?\\b",
+    "chat_surfaces": "telegram|slack|discord|whatsapp",
+    "multi_model": "openrouter|ollama|multi[- ]provider|any (model|provider)|provider[- ]agnostic"
+  },
+  "relevant": {
+    "kanban": 3,
+    "task_dag": 2,
+    "verifier": 2,
+    "goal_loop": 3,
+    "self_improve": 3,
+    "skills": 1,
+    "persona": 1,
+    "multi_project": 3,
+    "dashboard": 1,
+    "best_of_n": 2,
+    "agent_messaging": 2,
+    "durable_resume": 1,
+    "observability": 1,
+    "budget": 1
+  }
+}
