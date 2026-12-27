@@ -98,6 +98,8 @@ impl Server {
         crate::telegram::background(&runner);
         let stop = runner.shutdown.clone();
         let app = self.app.clone();
+        let checking = runner.clone();
+        let address = self.address;
         let router = Router::new().fallback(http::serve).with_state(self.app);
         let result = runtime.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(self.listener)?;
@@ -106,7 +108,7 @@ impl Server {
                 router.into_make_service_with_connect_info::<SocketAddr>(),
             )
             .with_graceful_shutdown(async move {
-                while !stop.cancelled() {
+                while !stop.cancelled() && !checking.begin_restart() {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             })
@@ -117,6 +119,35 @@ impl Server {
         runner.close();
         runtime.shutdown_timeout(Duration::from_secs(5));
         result?;
+        if let Some(exe) = runner.updater.restart() {
+            let cfg = runner.config();
+            let mut cmd = std::process::Command::new(exe);
+            cmd.env("ARTEL_HOME", &cfg.home).args([
+                "web",
+                "--port",
+                &address.port().to_string(),
+                "--host",
+                &address.ip().to_string(),
+            ]);
+            if let Some(path) = &cfg.source {
+                cmd.arg("--config").arg(path);
+            }
+            if app.auth.is_some() {
+                cmd.arg("--remote");
+            }
+            if let Some(provider) = cfg["provider"].as_str() {
+                cmd.arg("--provider").arg(provider);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                return Err(cmd.exec().into());
+            }
+            #[cfg(not(unix))]
+            {
+                let _replacement = cmd.spawn()?;
+            }
+        }
         Ok(())
     }
 }

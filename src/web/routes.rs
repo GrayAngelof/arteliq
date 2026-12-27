@@ -53,6 +53,11 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
         ["api", "version"] => Ok(ok(
             json!({"name":"arteliq","version":VERSION,"pid":std::process::id(),"remote":remote}),
         )),
+        ["api", "update"] => {
+            let mut v = runner.updater.status(&cfg, r.q("check") == "1")?;
+            v["running_projects"] = json!(runner.active());
+            Ok(ok(v))
+        }
         ["api", "telegram"] => Ok(ok(crate::telegram::status(&cfg)?)),
         ["api", "chat", "history"] => Ok(ok(
             json!({"turns":crate::chat::history(&cfg,"dashboard")?,"suggestions":crate::chat::SUGGESTIONS}),
@@ -187,6 +192,16 @@ pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
     let data = &r.body;
     let cfg = runner.config();
     match path {
+        ["api", "update", mode @ ("apply" | "rollback")] => {
+            use crate::update::Action;
+            let action = if *mode == "apply" {
+                Action::Update
+            } else {
+                Action::Rollback
+            };
+            let v = runner.updater.apply(&cfg, action)?;
+            Ok(ok(v))
+        }
         ["api", "telegram", "pair"] => {
             if !crate::telegram::configured() {
                 return Ok(fail(400, "ARTEL_TELEGRAM_TOKEN не задан"));

@@ -95,3 +95,56 @@ fn argument_errors_do_not_start_projects() -> Result<()> {
     assert!(!t.path().join("projects").exists());
     Ok(())
 }
+
+#[test]
+fn clean_native_install_keeps_existing_data_and_rollback_refuses_tampering() -> Result<()> {
+    use arteliq::{util::*, workspace::digest};
+    use std::fs;
+    let d = tempfile::tempdir()?;
+    let home = d.path().join("profile");
+    private_dir(&home)?;
+    let dir = d.path().join("local bin");
+    fs::create_dir_all(&dir)?;
+    let config = "provider: scripted\nruntime: native\n";
+    fs::write(home.join("artel.yaml"), config)?;
+    let file = dir.join(arteliq::update::file_name());
+    fs::write(&file, "unmanaged")?;
+    let args = [
+        "install",
+        "--bin-dir",
+        dir.to_str().unwrap(),
+        "--port",
+        "8790",
+    ];
+    assert!(!command(&home).args(args).output()?.status.success());
+    assert_eq!(fs::read(&file)?, b"unmanaged");
+    let dest = file.canonicalize()?;
+    write_json(
+        &home.join("installation.json"),
+        &serde_json::json!({"path":dest,"version":"0.1.0","sha256":digest(&file)?}),
+    )?;
+    let installed = read(&home, &args, 0)?;
+    assert_eq!(installed["sha256"], digest(&file)?);
+    let backup = Path::new(string(&installed["previous"]["path"]));
+    assert_eq!(fs::read(backup)?, b"unmanaged");
+    fs::write(backup, b"modified")?;
+    let res = Command::new(&file)
+        .env("ARTEL_HOME", &home)
+        .env("PATH", "")
+        .args(["update", "--rollback"])
+        .output()?;
+    assert!(!res.status.success());
+    assert_eq!(installed["sha256"], digest(&file)?);
+    let result = Command::new(&file)
+        .env("ARTEL_HOME", &home)
+        .env_remove("ARTEL_PORT")
+        .env("PATH", "")
+        .args(["app", "--print"])
+        .output()?;
+    assert_eq!(
+        String::from_utf8(result.stdout)?.trim(),
+        "http://127.0.0.1:8790/"
+    );
+    assert_eq!(fs::read_to_string(home.join("artel.yaml"))?, config);
+    Ok(())
+}

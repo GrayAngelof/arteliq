@@ -9,6 +9,7 @@ use std::{
 #[derive(Debug, Clone)]
 pub struct Config {
     pub home: PathBuf,
+    pub source: Option<PathBuf>,
     pub data: Arc<Json>,
 }
 impl std::ops::Deref for Config {
@@ -49,6 +50,7 @@ impl Config {
         }
         Ok(Self {
             home: home.canonicalize()?,
+            source: path.map(Path::canonicalize).transpose()?,
             data: Arc::new(data),
         })
     }
@@ -57,6 +59,7 @@ impl Config {
         merge(&mut data, patch);
         Self {
             home: self.home.clone(),
+            source: self.source.clone(),
             data: Arc::new(data),
         }
     }

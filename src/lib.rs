@@ -44,6 +44,7 @@ pub mod telegram;
 pub mod testutil;
 pub mod timezone;
 pub mod tools;
+pub mod update;
 pub mod web;
 pub mod workspace;
 pub mod worktree;

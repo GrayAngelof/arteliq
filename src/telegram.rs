@@ -101,6 +101,7 @@ struct Bot {
     runner: Runner,
     token: String,
     listing: HashMap<i64, Vec<String>>,
+    updates: HashMap<i64, (String, String, Instant)>,
     started: f64,
 }
 impl Bot {
@@ -156,6 +157,19 @@ impl Bot {
             return Ok(message("Подождите минуту"));
         }
         if button {
+            if let Some(nonce) = text.strip_prefix("update:") {
+                if let Some((key, tag, at)) = self.updates.remove(&id)
+                    && key == nonce
+                    && at.elapsed().as_secs() < 600
+                {
+                    r.updater
+                        .apply_version(&c, crate::update::Action::Update, Some(&tag))?;
+                    return Ok(message(&format!(
+                        "Версия {tag} установлена. Панель перезапустится после завершения проектов."
+                    )));
+                }
+                return Ok(message("Подтверждение устарело. Запросите /update заново."));
+            }
             if let Some(pid) = text.strip_prefix("chat:") {
                 let out = r.chat.confirm(r, &channel, &session, pid, "telegram")?;
                 return Ok(message(string(&out["label"])));
@@ -255,10 +269,18 @@ impl Bot {
                     }
                 }
             }
-            "/update" => message(&format!(
-                "Текущая версия Arteliq {}. Проверка обновлений — arteliq update --check.",
-                crate::VERSION
-            )),
+            "/update" => {
+                let st = r.updater.status(&c, true)?;
+                if flag(&st["can_update"]) {
+                    let tag = string(&st["remote"]);
+                    let key = uid();
+                    self.updates
+                        .insert(id, (key.clone(), tag.into(), Instant::now()));
+                    json!({"text":format!("Доступна версия Arteliq {tag}"),"reply_markup":{"inline_keyboard":[[{"text":format!("Установить {tag}"),"callback_data":format!("update:{key}")}]]}})
+                } else {
+                    message(string(&st["reason"]))
+                }
+            }
             _ if cmd.starts_with('/') => message(HELP),
             _ => {
                 let v = r.chat.respond(r, &channel, &session, text, true)?;
@@ -411,6 +433,7 @@ pub fn run(r: Runner) -> Result<()> {
         token,
         listing: HashMap::new(),
         started: now(),
+        updates: HashMap::new(),
     };
     let mut backoff = 1;
     let mut last = Instant::now();
@@ -461,6 +484,7 @@ mod tests {
             Bot {
                 runner: Runner::new(c, Stop::default()),
                 started: now(),
+                updates: HashMap::new(),
                 token: "".into(),
                 listing: Default::default(),
             },

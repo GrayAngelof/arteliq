@@ -21,6 +21,7 @@ pub struct Runner {
     config: Arc<RwLock<Config>>,
     jobs: Arc<Registry>,
     pub shutdown: Stop,
+    pub updater: crate::update::Updater,
     pub chat: crate::chat::Chat,
     pub results: crate::result_run::Results,
 }
@@ -48,6 +49,7 @@ impl Runner {
         Self {
             config: Arc::new(RwLock::new(cfg)),
             jobs: Arc::default(),
+            updater: Default::default(),
             chat: Default::default(),
             results: Default::default(),
             shutdown,
@@ -216,6 +218,19 @@ impl Runner {
             .finished
             .wait_timeout_while(active, timeout, |jobs| !jobs.is_empty())
             .is_ok_and(|(m, _)| m.is_empty())
+    }
+    pub fn begin_restart(&self) -> bool {
+        if self.updater.restart().is_none() {
+            return false;
+        }
+        let Ok(active) = self.jobs.active.lock() else {
+            return false;
+        };
+        if !active.is_empty() {
+            return false;
+        }
+        self.shutdown.cancel();
+        true
     }
     pub fn close(&self) {
         self.shutdown.cancel();

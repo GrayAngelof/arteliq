@@ -57,6 +57,31 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    /// Install this executable for the current user. Projects stay in ARTEL_HOME.
+    Install {
+        #[arg(long)]
+        bin_dir: Option<PathBuf>,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        shortcut: bool,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check for a verified GitHub release, update, or restore the previous binary.
+    Update {
+        #[arg(long, conflicts_with = "rollback")]
+        check: bool,
+        #[arg(long)]
+        rollback: bool,
+    },
+    /// Reinstall this version from a verified GitHub binary, keeping all data.
+    Reinstall {
+        #[arg(short = 'y', long)]
+        yes: bool,
+        #[arg(long)]
+        force: bool,
+    },
     /// Open the native dashboard in its own browser window.
     App {
         #[arg(long)]
@@ -378,6 +403,58 @@ impl Core {
         config: Option<&std::path::Path>,
     ) -> Result<u8> {
         match self {
+            Self::Install {
+                bin_dir,
+                port,
+                shortcut,
+                force,
+            } => {
+                print_json(&arteliq::update::install(
+                    &cfg,
+                    bin_dir.as_deref(),
+                    port,
+                    shortcut,
+                    force,
+                )?)?;
+            }
+            Self::Update { check, rollback } => {
+                use arteliq::update::{self, Action};
+                if check {
+                    let r = update::check(&cfg);
+                    print_json(&r)?;
+                    return Ok(u8::from(r["fetch_error"].is_string()));
+                }
+                print_json(&update::apply(
+                    &cfg,
+                    if rollback {
+                        Action::Rollback
+                    } else {
+                        Action::Update
+                    },
+                )?)?;
+            }
+            Self::Reinstall { yes, force } => {
+                use arteliq::update::{self, Action};
+                if !yes {
+                    eprint!(
+                        "Переустановить Arteliq {} с сохранением данных? [y/N] ",
+                        arteliq::VERSION
+                    );
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    if !matches!(
+                        line.trim().to_lowercase().as_str(),
+                        "yes" | "y" | "да" | "д"
+                    ) {
+                        return Ok(1);
+                    }
+                }
+                if force {
+                    print_json(&update::install(&cfg, None, None, false, true)?)?
+                } else {
+                    print_json(&update::apply(&cfg, Action::Reinstall)?)?
+                }
+            }
             Self::App {
                 port,
                 print,
