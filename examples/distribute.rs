@@ -157,12 +157,30 @@ fn wheel<W: Write + Seek>(out: W, exe: &[u8], tag: &str) -> Result<()> {
     Ok(())
 }
 
+// A hosted runner has the Visual C++ redistributable installed. Simply
+// launching the exe there cannot detect this dependency. Reject the DLL
+// names (NUL-terminated in PE imports) in the actual file we will publish.
+fn check_windows_crt(exe: &[u8]) -> Result<()> {
+    let dll =
+        regex::bytes::Regex::new(r"(?i-u)(?:vcruntime|msvcp|concrt)[0-9]{2,3}[a-z0-9_]*\.dll\x00")?;
+    if let Some(name) = dll.find(exe) {
+        anyhow::bail!(
+            "External Visual C++ runtime {} found. Build with +crt-static.",
+            String::from_utf8_lossy(&name.as_bytes()[..name.len() - 1])
+        );
+    }
+    Ok(())
+}
+
 fn validate_version(binary: &Path, tag: Option<&str>) -> Result<()> {
     if let Some(tag) = tag {
         ensure!(
             tag == format!("v{VERSION}"),
             "Tag {tag} does not match v{VERSION}"
         );
+    }
+    if cfg!(all(windows, target_env = "msvc")) {
+        check_windows_crt(&read_limited(binary, 128 * 1024 * 1024)?)?;
     }
     let tmp = tempfile::tempdir()?;
     let output = |args: &[&str]| -> Result<String> {
@@ -232,6 +250,20 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use std::io::{Cursor, Read};
+    #[test]
+    fn windows_runtime_guard_checks_the_payload() {
+        for name in [
+            "VCRUNTIME140.dll",
+            "vcruntime140_1.DLL",
+            "MSVCP140.dll",
+            "concrt140.dll",
+        ] {
+            let bytes = format!("\0{name}\0KERNEL32.dll\0");
+            let err = check_windows_crt(bytes.as_bytes()).unwrap_err();
+            assert!(err.to_string().contains(name));
+        }
+        check_windows_crt(b"\xffKERNEL32.dll\0ntdll.dll\0ucrtbase.dll\0").unwrap();
+    }
     #[test]
     fn symbol_version_order_is_numeric() -> Result<()> {
         assert_eq!(
