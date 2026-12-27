@@ -141,6 +141,18 @@ impl Mounts {
     fn new(cfg: &Config, root: Option<&Path>, write: &[&Path]) -> Result<Self> {
         let home = home_dir()?;
         let mut hide = vec![cfg.home.clone()];
+        // Hide the controller's private fixtures from shell, gate and
+        // subscription processes during a benchmark.
+        for p in strings(&cfg["sandbox"]["hidden"]) {
+            let real = PathBuf::from(p).canonicalize()?;
+            ensure!(
+                real.is_dir() && real.parent().is_some() && !cfg.home.starts_with(&real),
+                "Invalid hidden fixture directory"
+            );
+            if !real.starts_with(&cfg.home) && !hide.contains(&real) {
+                hide.push(real);
+            }
+        }
         for name in [
             ".ssh",
             ".aws",

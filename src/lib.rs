@@ -19,6 +19,7 @@ pub mod desktop;
 pub mod doctor;
 pub mod download;
 pub mod embeddings;
+pub mod evolve;
 pub mod extensions;
 pub mod gates;
 pub mod guardian;

@@ -1,0 +1,10 @@
+{
+  "total_revenue": 7723.02,
+  "by_region": {
+    "east": 1839.07,
+    "north": 2734.78,
+    "south": 1614.35,
+    "west": 1534.82
+  },
+  "top_product": "beta"
+}

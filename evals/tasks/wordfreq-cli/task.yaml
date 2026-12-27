@@ -1,9 +1,11 @@
 id: wordfreq-cli
 kind: build
 goal: >-
-  Создай Python-пакет wordfreq: функция top_words(text: str, n: int) -> list[tuple[str, int]] возвращает n самых
-  частых слов (регистр не важен, пунктуация отбрасывается, при равенстве частот — по алфавиту) и CLI
-  `python -m wordfreq FILE -n N`, печатающий строки вида `слово<TAB>число`. Нужны pytest-тесты и README.
+  Создай wordfreq.rs на Rust (только std) с pub fn top_words(text: &str, n: usize) -> Vec<(String, usize)>.
+  Нужны n самых частых слов без учёта регистра, знаки пунктуации разделяют слова.
+  При равенстве частот сортируй по алфавиту. Добавь CLI, собираемый rustc wordfreq.rs и работающий
+  как wordfreq FILE -n N. Вывод по строкам вида слово<TAB>число. Добавь тесты и README.
 timeout_s: 1800
 hidden:
-  - python3 .artel_eval/check_wordfreq.py
+  - rust_test: words.rs
+  - rust_test: cli.rs
