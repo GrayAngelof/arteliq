@@ -122,6 +122,7 @@ dependencies = [
  "url",
  "walkdir",
  "wasm-bindgen-cli-support",
+ "windows-sys 0.61.2",
  "yaml_serde",
  "zip",
 ]

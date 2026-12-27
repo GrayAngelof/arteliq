@@ -45,7 +45,7 @@ fn measure(bin: &Path, runs: usize) -> Result<Json> {
     let mut cold = vec![];
     let mut warm = vec![];
     let mut cli = vec![];
-    for _ in 0..runs {
+    for iteration in 1..=runs {
         let d = tempfile::tempdir()?;
         fs::write(
             d.path().join("artel.yaml"),
@@ -61,6 +61,7 @@ fn measure(bin: &Path, runs: usize) -> Result<Json> {
                 .env_remove("ARTEL_TELEGRAM_TOKEN")
                 .env("PATH", "")
                 .stdin(Stdio::null());
+            eprintln!("Startup {iteration}/{runs} on {port}: {}", args.join(" "));
             let start = Instant::now();
             let result = cmd.output()?;
             ensure!(
@@ -93,6 +94,7 @@ fn measure(bin: &Path, runs: usize) -> Result<Json> {
             "Different server"
         );
         warm.push(elapsed);
+        eprintln!("Reused server {pid}, stopping it");
     }
     fn metrics(mut ms: Vec<f64>) -> Json {
         ms.sort_by(f64::total_cmp);

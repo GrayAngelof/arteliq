@@ -177,7 +177,7 @@ fn inspect(path: &str, text: &str) -> Result<Scan> {
     if s.unsafe_sites
         > usize::from(matches!(
             path,
-            "src/util.rs" | "src/desktop.rs" | "src/process.rs"
+            "src/util.rs" | "src/desktop.rs" | "src/desktop/windows.rs" | "src/process.rs"
         ))
     {
         s.problem("unexpected unsafe code")

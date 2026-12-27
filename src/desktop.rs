@@ -13,6 +13,8 @@ use std::{
 };
 pub mod service;
 pub mod shortcut;
+#[cfg(windows)]
+mod windows;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Service {
@@ -52,7 +54,7 @@ pub fn probe(port: u16) -> Service {
     };
     read().map(Service::Dashboard).unwrap_or(Service::Other)
 }
-fn detach(cmd: &mut Command) {
+fn detach(cmd: &mut Command) -> Result<()> {
     cmd.stdin(Stdio::null());
     #[cfg(unix)]
     {
@@ -71,8 +73,10 @@ fn detach(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        windows::isolate_stdio()?;
         cmd.creation_flags(0x08000000 | 0x00000200);
     }
+    Ok(())
 }
 pub fn ensure_server(c: &Config, port: u16, config: Option<&Path>) -> Result<bool> {
     ensure!(port != 0, "Specify a TCP port");
@@ -104,7 +108,7 @@ pub fn ensure_server(c: &Config, port: u16, config: Option<&Path>) -> Result<boo
     cmd.args(["web", "--port", &port.to_string()])
         .stdout(Stdio::null())
         .stderr(log);
-    detach(&mut cmd);
+    detach(&mut cmd)?;
     let mut child = cmd.spawn()?;
     let start = Instant::now();
     loop {
@@ -219,7 +223,7 @@ pub fn open(c: &Config, port: u16) -> Result<()> {
         cmd.arg(&link);
         cmd
     };
-    detach(&mut cmd);
+    detach(&mut cmd)?;
     let mut browser = cmd
         .stdout(Stdio::null())
         .stderr(Stdio::null())
