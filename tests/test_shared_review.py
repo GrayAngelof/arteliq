@@ -10,7 +10,7 @@ from artel.agent import Outcome
 from artel.manager import Manager, new_kernel
 from artel.project import DEFAULT_CONFIG, Project, deep_merge
 from artel.runtimes import judge_guard, run_agent
-from artel.snapshot import workspace_access
+from artel.snapshot import _WorkspaceAccess, workspace_access
 from artel.tooling import ToolContext
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="snapshots require git")
@@ -40,6 +40,9 @@ def _task(m, name, status="ready", **fields):
 def _record_jobs(m, monkeypatch):
     def record(key, fn, *args):
         assert key not in m.jobs
+        kind, tid = key.split(":", 1)
+        assert fn == {"work": m.job_work, "review": m.job_review, "replan": m.job_replan}[kind]
+        assert args == (m.board.get(tid),)
         m.jobs[key] = Future()
     monkeypatch.setattr(m, "_submit", record)
 
@@ -50,7 +53,10 @@ def test_workers_form_one_batch_before_review(manager, monkeypatch):
     a, b = _task(m, "A"), _task(m, "B")
     m.schedule()
     assert set(m.jobs) == {"work:" + a, "work:" + b}
-    assert m.snapshots[a] == m.snapshots[b]
+    assert m.snapshots[a] == m.snapshots[b] == m.snapper.track()
+    baselines = m.project.log.read(kinds={"manager/snapshot"})
+    assert len(baselines) == 2
+    assert {e["task_id"]: e["tree"] for e in baselines} == m.snapshots
     m.jobs.pop("work:" + a)
     m.board.update(a, status="review")
     m.schedule()
@@ -89,10 +95,15 @@ def test_start_over_keeps_other_workers_files(manager, monkeypatch, overlap):
     other.write_text("completed")
     m.board.update(a, status="review")
     out = Outcome("terminal", ("review_verdict", {"passed": False, "feedback": "START OVER"}))
+    tree = m.snapshots[a]
     m.on_review(a, ([], out))
     assert other.read_text() == "completed"
     assert m.board.get(a)["status"] == "ready"
-    assert any(e["kind"] == "manager/snapshot_preserved" for e in m.project.log.read())
+    event, = m.project.log.read(kinds={"manager/snapshot_preserved"})
+    assert event["task_id"] == a and event["tree"] == tree
+    notice, = [c for c in m.board.comments(a) if c["author"] == "manager"]
+    assert notice["body"] == ("Other tasks also worked in shared/. Kept their changes. "
+                              "Redo only this task's part without resetting the directory.")
 
 
 def test_new_solo_attempt_can_reset_after_an_earlier_batch(manager, monkeypatch):
@@ -216,6 +227,8 @@ def test_discard_changed_verdict_and_keep_usage(manager, variant):
     observed = []
 
     def judge(kernel, project, **kw):
+        assert kernel is m.kernel and project is m.project
+        assert kw["role"] == "reviewer" and kw["ctx"].task["id"] == tid
         if variant == "variant":
             assert kw["variant"] == "a"
         (shared / "product.py").write_text("changed")
@@ -225,12 +238,13 @@ def test_discard_changed_verdict_and_keep_usage(manager, variant):
 
     m.kernel.register_runtime("probe", judge)
     if variant == "hook":
-        m.kernel.on("agent_end", lambda outcome, **kw: observed.append(outcome.status))
+        m.kernel.on("agent_end", lambda outcome, **kw: observed.append((outcome.status, kw)))
     if variant == "variant":
         m.kernel.config["runtime"] = "probe:a"
     ctx = ToolContext(m.kernel, m.project, role="reviewer", workspace=shared, task=m.board.get(tid))
     out = run_agent(m.kernel, m.project, role="reviewer", ctx=ctx)
-    assert out.name is None and out.status == "error" and "Discarded" in out.error
+    assert out.name is None and out.status == "error"
+    assert out.error == "Files changed during read-only verification. Discarded the decision."
     assert out.usage == {"input_tokens": 32, "output_tokens": 4, "cached": 2}
     assert (shared / "product.py").read_text() == "before" and policy.read_text() == "original"
     m.on_review(tid, ([], out))
@@ -238,8 +252,12 @@ def test_discard_changed_verdict_and_keep_usage(manager, variant):
     assert not m.project.log.read(kinds={"review/verdict"})
     event, = m.project.log.read(kinds={"agent/readonly_violation"})
     assert event["restored"] and event["task_id"] == tid
+    assert event["role"] == event["actor"] == "reviewer"
+    assert event["runtime"] == m.kernel.config["runtime"]
     if variant == "hook":
-        assert observed == ["error"]
+        (status, info), = observed
+        assert status == "error" and info["project"] is m.project
+        assert info["role"] == "reviewer" and info["task"]["id"] == tid
 
 
 def test_runtime_exception_releases_guard_and_restores(manager):
@@ -305,5 +323,108 @@ def test_clean_observed_runtime_and_missing_plugin(manager):
     out = run_agent(m.kernel, m.project, role="reviewer")
     assert out.name == "verdict" and out.payload["system"] == "changed" and out.payload["tool_names"] == ["read"]
     m.kernel.config["runtime"] = "missing:variant"
-    with pytest.raises(RuntimeError, match=r"no runtime plugin registered.*probe"):
+    with pytest.raises(RuntimeError, match=r"no runtime plugin registered as 'missing:variant'.*probe"):
         run_agent(m.kernel, m.project, role="reviewer")
+
+
+def test_new_workspace_coordinator_does_not_inherit_inflight_directories(tmp_path):
+    first = _WorkspaceAccess()
+    second = _WorkspaceAccess()
+    with first.hold(tmp_path, True):
+        assert not second.users
+        with second.hold(tmp_path, False):
+            assert second.users == {tmp_path.resolve(): 1}
+            assert first.users == {tmp_path.resolve(): -1}
+    assert not first.users and not second.users
+
+
+def test_claim_limits_active_assignees_and_expired_backoff(manager, monkeypatch):
+    m = manager
+    m.b["max_parallel"] = 2
+    active = _task(m, "Ada", "running")
+    m.jobs["work:" + active] = Future()
+    busy = _task(m, "Ada")
+    due = _task(m, "Bo", backoff_until=45.0)
+    waiting = _task(m, "Cy", backoff_until=46.0)
+    queued = _task(m, "Di")
+    claims = []
+    original = m.board.claim
+
+    def claim(tid, worker):
+        claims.append((tid, worker))
+        return original(tid, worker)
+
+    monkeypatch.setattr(m.board, "claim", claim)
+    assert m._claim_workers(45.0) == [due]
+    assert claims == [(due, "Bo")]
+    assert all(m.board.get(tid)["status"] == "ready" for tid in [busy, waiting, queued])
+
+
+def test_claim_batch_never_exceeds_slots_or_reuses_worker(manager):
+    m = manager
+    m.b["max_parallel"] = 2
+    first = _task(m, "Ada")
+    _task(m, "Ada")
+    second = _task(m, "Bo")
+    _task(m, "Cy")
+    assert m._claim_workers(1) == [first, second]
+    assert len(m.board.list(status=["running"])) == 2
+
+
+def test_running_jobs_preserve_the_entire_task_id(manager):
+    manager.jobs.update({"work:part:1": Future(), "work:part:2": Future(), "review:part:3": Future()})
+    assert manager._running("work") == {"part:1", "part:2"}
+
+
+def test_paused_review_does_not_prevent_another_review(manager, monkeypatch):
+    from artel.manager import MAX_REVIEW_FAILURES
+    m = manager
+    _record_jobs(m, monkeypatch)
+    a, b = _task(m, "A", "review"), _task(m, "B", "review")
+    m.review_retries[a] = MAX_REVIEW_FAILURES
+    m.schedule()
+    assert set(m.jobs) == {"review:" + b}
+
+
+def test_disappearing_unapproved_policy_file_does_not_mask_violation(manager, monkeypatch):
+    from pathlib import Path
+    p = manager.project
+    policy = p.root / "policy.yaml"
+    original = Path.unlink
+
+    def race(path, **kw):
+        if path == policy and path.exists():
+            original(path)
+        return original(path, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", race)
+        with judge_guard(p, "reviewer", None, "native") as changed:
+            policy.write_text("unauthorized")
+    assert not policy.exists()
+    assert changed == ["../policy.yaml"]
+
+
+def test_transport_error_without_a_verdict_survives_guard_cleanup(manager):
+    def fail(kernel, project, **kw):
+        (project.shared / "temporary").write_text("temporary")
+        return SimpleNamespace(status="error", error="transport interrupted", usage={})
+
+    manager.kernel.register_runtime("probe", fail)
+    out = run_agent(manager.kernel, manager.project, role="reviewer")
+    assert out.error == "transport interrupted" and out.status == "error"
+    assert not (manager.project.shared / "temporary").exists()
+
+
+def test_unavailable_runtime_identifies_the_failed_task(manager):
+    from artel.runtimes import NO_EXECUTOR
+    m = manager
+    m.kernel.config["runtime"] = "none"
+    tid = _task(m, "A", "review")
+    ctx = ToolContext(m.kernel, m.project, role="reviewer", workspace=m.project.shared, task=m.board.get(tid))
+    out = run_agent(m.kernel, m.project, role="reviewer", ctx=ctx)
+    assert out.status == "error" and out.cost_usd == 0 and out.error == NO_EXECUTOR
+    event, = m.project.log.read(kinds={"llm/error"})
+    assert event["actor"] == "reviewer" and event["task_id"] == tid and event["error"] == NO_EXECUTOR
+    assert run_agent(m.kernel, m.project, role="auditor").error == NO_EXECUTOR
+    assert m.project.log.read(kinds={"llm/error"})[-1]["task_id"] is None

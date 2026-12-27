@@ -226,3 +226,20 @@ def test_tests_that_fail_only_in_the_mutants_tree_are_excluded_by_config(tmp_pat
     cfg.read(tmp_path / "setup.cfg", encoding="utf-8")
     args = cfg["mutmut"]["pytest_add_cli_args"].split()
     assert args[args.index("tests/test_a.py::test_b") - 1] == "--deselect"
+
+
+def test_mutation_gate_selects_and_counts_package_initializers(tmp_path, monkeypatch):
+    package = "artel/pkg/__init__.py"
+    assert mutation.mutant_glob(package, None, "simple") == "artel.pkg.x_simple__mutmut_*"
+    assert mutation.mutant_glob(package, "K", "method") == "artel.pkg.xǁKǁmethod__mutmut_*"
+    for folder, code in [(tmp_path, SRC), (tmp_path / "mutants", MUTANTS)]:
+        file = folder / package
+        file.parent.mkdir(parents=True)
+        file.write_text(code, encoding="utf-8")
+    name = "artel.pkg.x_simple__mutmut_1"
+    results = subprocess.CompletedProcess(["mutmut", "results"], 0, stdout=(
+        f"    {name}: survived\n"
+        "    artel.pkg.x_simple__mutmut_2: not checked\n"
+        "    artel.unrelated.x_simple__mutmut_1: survived\n"))
+    monkeypatch.setattr(mutation.subprocess, "run", lambda *args, **kwargs: results)
+    assert mutation.classify(tmp_path, {package: {2}}, set()) == ([(package, 2, name, "survived")], 0, 1)

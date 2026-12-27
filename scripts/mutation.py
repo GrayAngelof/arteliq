@@ -79,7 +79,8 @@ def units_touching(source: str, lines: set[int]) -> set[tuple[str | None, str]]:
 
 
 def mutant_glob(path: str, cls: str | None, func: str) -> str:
-    module = path[:-3].replace("/", ".")
+    # mutmut uses the import name of a package, without a trailing .__init__.
+    module = path[:-3].replace("/", ".").removesuffix(".__init__")
     return f"{module}.xǁ{cls}ǁ{func}__mutmut_*" if cls else f"{module}.x_{func}__mutmut_*"
 
 
@@ -214,7 +215,9 @@ def classify(root: Path, changed: dict[str, set[int]], explained: set[tuple[str,
         name, status = m.group("name"), m.group("status")
         path = split_name(name)[0]
         if path not in changed:
-            continue
+            path = path.removesuffix(".py") + "/__init__.py"
+            if path not in changed:
+                continue
         if path not in sources:
             sources[path] = ((root / path).read_text("utf-8"), (root / "mutants" / path).read_text("utf-8"))
         hit = sorted(mutated_lines(sources[path][0], sources[path][1], name) & changed[path])
