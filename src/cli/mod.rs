@@ -1,3 +1,4 @@
+mod evolve;
 use super::{Config, Json, Result, interrupts, print_json};
 use anyhow::Context;
 use arteliq::{
@@ -57,6 +58,8 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    #[command(flatten)]
+    Research(Box<evolve::Research>),
     /// Install and manage native tool plugins. Installation alone does not run code.
     Plugins {
         #[arg(default_value="list",value_parser=["list","install","show","enable","disable","remove","update"])]
@@ -413,6 +416,7 @@ impl Core {
         config: Option<&std::path::Path>,
     ) -> Result<u8> {
         match self {
+            Self::Research(cmd) => return cmd.execute(cfg, as_json),
             Self::Plugins {
                 action,
                 target,

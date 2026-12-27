@@ -1,7 +1,7 @@
 # Main harnesses: significance metrics (snapshot), their signature mechanisms and whether Arteliq has them.
-# Rendered with roadmap.yaml into docs/roadmap.html by `arteliq roadmap html`. Score: artel/roadmap.py significance().
+# Rendered with roadmap.yaml into docs/roadmap.html by `arteliq roadmap html`. Score: src/roadmap.rs significance().
 snapshot: '2026-10-07'
-source: 'метрики: repos.ecosyste.ms (зеркало GitHub) на дату снимка; кураторы — 10 awesome-списков в artel/data/harnesses.json'
+source: 'метрики: repos.ecosyste.ms (зеркало GitHub) на дату снимка; кураторы — 10 awesome-списков в data/harnesses.json'
 findings:
 - '<b>Опоры взяты у лидеров — да.</b> Скиллы — от Hermes Agent (2-е место из 43), души — от OpenClaw (1-е), модульность —
   от DeepSeek Harness (значимый); работа до готовности — от Prime Agent (по популярности нишевый, но первоисточник цикла целей).

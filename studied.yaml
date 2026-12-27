@@ -1,4 +1,4 @@
-# Harnesses whose code Arteliq's absorber has read. Written by `artel absorb` / `artel evolve --cycle`.
+# Harnesses whose code Arteliq's absorber has read. Written by `arteliq absorb` / `arteliq evolve --cycle`.
 - repo: affaan-m/ECC
   license: MIT
   found: 7

@@ -1,47 +1,48 @@
 # Arteliq roadmap — the single source of truth. docs/ROADMAP.md is generated from this file (`arteliq roadmap render`).
 #
-# status: done | partial | planned | in_progress
-# mode:   pillar  — a foundation; contract guarded by tests/test_invariants.py
+# Status records the original decision. Historical results are not release tests.
+# status: done | partial | planned | in_progress | blocked
+# mode:   pillar  — a foundation; contract guarded by Rust integration and module tests
 #         design  — structural; implemented deliberately by hand, not by evolution
 #         evolve  — implemented by `arteliq evolve --roadmap` (branch, tests, benchmark, merge)
 # source.repo + source.paths are handed to the implementing team as read-only references.
 
 pillars:
   - id: P1-modularity
-    title: Everything is a plugin — manifests, reversible effects, hot reload, swappable runtimes
+    title: Tool plugins with manifests, event hooks and selectable runtimes
     source: {harness: DeepSeek Harness, repo: deepseek-ai/deepseek-harness, paths: [docs/architecture.md]}
     status: done
-    where: [artel/kernel.py, artel/plugins/]
+    where: [src/extensions/mod.rs, src/extensions/]
   - id: P2-skills
     title: Self-improving skill library — create/patch after hard tasks, read-before-write, ledger, lifecycle, guard
     source: {harness: Hermes Agent, repo: NousResearch/hermes-agent, paths: [agent/background_review.py, tools/skill_manager_tool.py, tools/skill_ledger.py, agent/curator.py]}
     status: done
-    where: [artel/skills.py, artel/plugins/skill_tools.py]
+    where: [src/skills.rs, src/skills.rs]
   - id: P3-goal-loop
     title: Work until done — continuation, no-progress backoff, evidence, reviewer and auditor decide
     source: {harness: Prime Agent, repo: PrimeIntellect-ai/prime-agent, paths: [crates/pa-core/src/goals.rs, crates/pa-core/src/autonomous/mod.rs]}
     status: done
-    where: [artel/agent.py, artel/manager.py]
+    where: [src/agent/mod.rs, src/manager/mod.rs]
   - id: P4-souls
     title: Workers with souls — SOUL/IDENTITY/RULES/MEMORY and a private workspace
     source: {harness: OpenClaw, repo: openclaw/openclaw, paths: [docs/reference/templates]}
     status: done
-    where: [artel/project.py]
+    where: [src/project.rs]
   - id: P5-transparency
     title: Append-only event log; every model and tool call recorded; live dashboard
     source: {harness: DeepSeek Harness, repo: deepseek-ai/deepseek-harness, paths: [docs/subsystems/session.md]}
     status: done
-    where: [artel/kernel.py, artel/web/]
+    where: [src/extensions/mod.rs, ui/]
   - id: P6-kanban
     title: Kanban DAG with compare-and-swap claims
     source: {harness: Hermes Agent, repo: NousResearch/hermes-agent, paths: [hermes_cli/kanban_db.py]}
     status: done
-    where: [artel/board.py]
+    where: [src/board.rs]
   - id: P7-measured-evolution
     title: Evolution through branches, tests, hidden-check benchmark, population screening and stacking
     source: {harness: auto-harness / Gear / Ouroboros, repo: neosigmaai/auto-harness, paths: [PROGRAM.md]}
     status: done
-    where: [artel/evolve/]
+    where: [src/evolve/]
 
 waves:
   10: "M0 · Чистый стол"
@@ -56,35 +57,35 @@ waves:
 
 items:
   # ---- built by hand outside the waves (product and reliability) ----
-  - {id: D-self-update, wave: 0, mode: design, status: done, title: "Self-update from the dashboard and CLI, verified by the pillar tests before switching, rollback", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [artel/updater.py]}
-  - {id: D-brand, wave: 0, mode: design, status: done, title: "Brand identity: A-frame mark, copper palette, bundled fonts, role icons, terminal colours", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [artel/web/, docs/BRAND.md]}
-  - {id: D-codex-runtime, wave: 0, mode: design, status: done, title: "Codex runtime (ChatGPT subscription) with device-code login", source: {harness: Codex / Hermes Agent, repo: openai/codex}, target: [artel/runtimes/codex.py, artel/providers.py]}
-  - {id: D-providers, wave: 0, mode: design, status: done, title: "Провайдеры page: subscriptions, keys (set/unset only), local model, per-role routing, CLIs installed on demand without Node.js", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [artel/providers.py, artel/tools.py]}
+  - {id: D-self-update, wave: 0, mode: design, status: done, title: "Self-update from the dashboard and CLI, verified by digest and a launch check before switching, rollback", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [src/update.rs]}
+  - {id: D-brand, wave: 0, mode: design, status: done, title: "Brand identity: A-frame mark, copper palette, bundled fonts, role icons, terminal colours", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [ui/, docs/BRAND.md]}
+  - {id: D-codex-runtime, wave: 0, mode: design, status: done, title: "Codex runtime (ChatGPT subscription) with device-code login", source: {harness: Codex / Hermes Agent, repo: openai/codex}, target: [src/agent/subscription.rs, src/providers/mod.rs]}
+  - {id: D-providers, wave: 0, mode: design, status: done, title: "Провайдеры page: subscriptions, keys (set/unset only), local model, per-role routing, CLIs installed on demand without Node.js", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [src/providers/mod.rs, src/tools/mod.rs]}
   - {id: D-installers, wave: 0, mode: design, status: done, title: "Installers for Linux/macOS and Windows that install only what Arteliq needs", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [install.sh, install.ps1]}
-  - {id: D-failure-classes, wave: 0, mode: design, status: done, title: "No crash, no endless loop: auto executor, setup errors to a person, limits wait, replan cap", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [artel/failures.py, artel/manager.py, artel/runtimes/__init__.py]}
-  - {id: D-evolution-ops, wave: 0, mode: design, status: done, title: "Evolution operations: adopt mode for roadmap items, resume after restart, pause on provider limits, journal on GitHub", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [artel/evolve/engine.py]}
-  - {id: D-provider-failover, wave: 0, mode: design, status: done, title: "Provider failover on limits, disabling runtimes, model lists from the CLIs, Claude and Codex sign-in from the dashboard, live agents panel", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [artel/limits.py, artel/providers.py, artel/runtimes/__init__.py]}
+  - {id: D-failure-classes, wave: 0, mode: design, status: done, title: "No crash, no endless loop: auto executor, setup errors to a person, limits wait, replan cap", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [src/routing.rs, src/manager/mod.rs, src/routing.rs]}
+  - {id: D-evolution-ops, wave: 0, mode: design, status: done, title: "Evolution operations: adopt mode for roadmap items, resume after restart, pause on provider limits, journal on GitHub", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [src/evolve/engine.rs]}
+  - {id: D-provider-failover, wave: 0, mode: design, status: done, title: "Provider failover on limits, disabling runtimes, model lists from the CLIs, Claude and Codex sign-in from the dashboard, live agents panel", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [src/routing.rs, src/providers/mod.rs, src/routing.rs]}
   - id: D-semantic-retrieval
     wave: 0
     mode: design
     status: done
     title: "Meaning-based search, local and private: EmbeddingGemma 2 via llama.cpp, hybrid with BM25, skills by relevance, `search` tool"
     source: {harness: Google EmbeddingGemma 2, repo: google/embeddinggemma-2, license: Apache-2.0}
-    target: [artel/embeddings.py, artel/retrieval.py, artel/skills.py, artel/plugins/builtin_tools.py, artel/tools.py]
+    target: [src/embeddings.rs, src/retrieval.rs, src/skills.rs, src/tools/mod.rs, src/tools/mod.rs]
     plan: >-
       Planners and workers got the first 120 skills by name and agents could only grep. Embeddings come from
       EmbeddingGemma 2 (text part, GGUF from unsloth/embeddinggemma-2-GGUF) run by llama.cpp's llama-server, both installed
       on demand with checksums; any OpenAI-compatible /v1/embeddings endpoint works too. BM25 always runs and is fused
       with the vectors by weighted reciprocal rank fusion, so without a model nothing changes; vectors are cached, each
       call embeds a bounded number of new chunks and warms the rest in the background.
-    acceptance: [tests/test_embeddings.py, a Russian query finds an English document by meaning, retrieval never fails without a model]
+    acceptance: [src/embeddings.rs, a Russian query finds an English document by meaning, retrieval never fails without a model]
   - id: D-multimodal-retrieval
     wave: 20
     mode: design
     status: planned
     title: "Multimodal memory: images, audio and video in deliverables and across projects; fully local RAG with Gemma 4"
     source: {harness: Google EmbeddingGemma 2, repo: google/embeddinggemma-2, license: Apache-2.0}
-    target: [artel/embeddings.py, artel/retrieval.py]
+    target: [src/embeddings.rs, src/retrieval.rs]
     plan: >-
       Load EmbeddingGemma 2's vision/audio encoders (mmproj GGUF, ~555 MB at Q8_0) only when a project produces media;
       index screenshots, diagrams and recordings in shared/ into the same 768-d space so `search` finds them by
@@ -92,8 +93,8 @@ items:
       With a local Gemma 4 served through the openai_compat provider, the whole loop — model and retrieval — can run
       on the machine. Verify llama-server's multimodal embedding endpoint before building on it.
     acceptance: [an image in shared/ is found by a text description, media encoders are loaded only when needed]
-  - {id: D-doctor, wave: 0, mode: design, status: done, title: "Diagnostician: when something fails, a read-only worker on an available model (not the failing one) explains the cause and the steps; rules without a model; automatic note in tasks that stop for a person; 'Почему?' buttons and arteliq why", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [artel/doctor.py, artel/manager.py, artel/web/index.html]}
-  - {id: D-failure-reports, wave: 0, mode: design, status: done, title: "Failure reports: every failure is a redacted text report with the diagnosis — to the owner's Telegram, to the developers as a GitHub issue (one per failure, repeats as comments)", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [artel/reports.py, artel/web/index.html]}
+  - {id: D-doctor, wave: 0, mode: design, status: done, title: "Diagnostician: when something fails, a read-only worker on an available model (not the failing one) explains the cause and the steps; rules without a model; automatic note in tasks that stop for a person; 'Почему?' buttons and arteliq why", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [src/doctor.rs, src/manager/mod.rs, src/web/]}
+  - {id: D-failure-reports, wave: 0, mode: design, status: done, title: "Failure reports: every failure is a redacted text report with the diagnosis — to the owner's Telegram, to the developers as a GitHub issue (one per failure, repeats as comments)", source: {harness: Arteliq, repo: MisterReds/arteliq}, target: [src/reports.rs, src/web/]}
   # ---- wave 1: loop reliability (cheap, directly moves pass rate and cost) ----
   - id: W1-loop-detector
     wave: 1
@@ -102,7 +103,7 @@ items:
     result: "evolve/gen-2 (evolve/g2-1-w1-loop-detector-loop-detector-i)"
     title: Loop detector — identical tool calls in a row and repeated text stop the run with a corrective note
     source: {harness: Qwen Code, repo: QwenLM/qwen-code, paths: [packages/core/src/services/loopDetectionService.ts]}
-    target: [artel/agent.py, artel/runtimes/claude_code.py]
+    target: [src/agent/mod.rs, src/agent/subscription.rs]
     plan: >-
       Track (tool name, canonical JSON args) per run; on the 5th identical consecutive call inject a system note and,
       if it repeats, end the run as stalled with reason "loop". Detect repeated 50-char chunks in assistant text
@@ -115,7 +116,7 @@ items:
     result: "evolve/gen-2 (evolve/g2-2-w1-evidence-window-evidence-wind)"
     title: Evidence window keeps head and tail, cuts the middle
     source: {harness: Qwen Code, repo: QwenLM/qwen-code, paths: [packages/core/src/goals/goal-evidence.ts]}
-    target: [artel/manager.py, artel/plugins/builtin_tools.py]
+    target: [src/manager/mod.rs, src/tools/mod.rs]
     plan: >-
       Replace tail truncation of evidence, gate output and run summaries with a head+tail window (tail gets the
       larger share, marker in the middle), so summary lines like "412 passed" survive.
@@ -127,7 +128,7 @@ items:
     result: "evolve/gen-3 (evolve/g3-1-w1-output-spill-oversized-tool-o)"
     title: Oversized tool output spills to a file with a preview and the path
     source: {harness: OpenCode, repo: anomalyco/opencode, paths: [packages/opencode/src/tool/truncate.ts]}
-    target: [artel/plugins/builtin_tools.py]
+    target: [src/tools/mod.rs]
     plan: Over 2000 lines or 50 KB, write the full output under the run workspace and return head/tail preview plus the path.
     acceptance: [unit test for spill and preview]
   - id: W1-read-cache
@@ -137,7 +138,7 @@ items:
     result: "evolve/gen-2 (evolve/g2-4-w1-read-cache-stale-edit-guard-r)"
     title: Stale-edit guard — refuse edits to files changed since the agent last read them
     source: {harness: Qwen Code, repo: QwenLM/qwen-code, paths: [packages/core/src/services/fileReadCache.ts]}
-    target: [artel/plugins/builtin_tools.py, artel/tooling.py]
+    target: [src/tools/mod.rs, src/tools/files.rs]
     plan: Record (mtime, size) on read_file/write_file in ToolContext; edit_file refuses if the file changed since, asking to re-read.
     acceptance: [unit test for the stale edit refusal]
   - id: W1-fuzzy-edit
@@ -147,7 +148,7 @@ items:
     result: "evolve/gen-3 (evolve/g3-2-w1-fuzzy-edit-fuzzy-edit-applica)"
     title: Fuzzy edit application (whitespace-normalized, then block-anchor match)
     source: {harness: OpenCode, repo: anomalyco/opencode, paths: [packages/opencode/src/tool/edit.ts]}
-    target: [artel/plugins/builtin_tools.py]
+    target: [src/tools/mod.rs]
     plan: When exact match fails, try line-trimmed match, then first/last-line anchors with Levenshtein similarity; refuse ambiguous matches.
     acceptance: [unit tests for each fallback and ambiguity refusal]
   - id: W1-post-write-diagnostics
@@ -157,7 +158,7 @@ items:
     result: "evolve/gen-3 (evolve/g3-3-w1-post-write-diagnostics-diagno)"
     title: Diagnostics right after a write (py_compile / configured linters)
     source: {harness: OpenCode, repo: anomalyco/opencode, paths: [packages/opencode/src/tool/write.ts, packages/opencode/src/lsp/]}
-    target: [artel/plugins/builtin_tools.py]
+    target: [src/tools/mod.rs]
     plan: After write_file/edit_file on .py run py_compile (and ruff if present); append errors to the tool result.
     acceptance: [unit test that a syntax error is reported in the same tool result]
   - id: W1-compaction
@@ -167,7 +168,7 @@ items:
     result: "evolve/gen-3 (evolve/g3-4-w1-compaction-context-compaction)"
     title: Context compaction for the native runtime — clear old tool outputs, then summarize
     source: {harness: Claude Code / OpenCode, repo: anomalyco/opencode, paths: [packages/opencode/src/session/compaction.ts]}
-    target: [artel/agent.py]
+    target: [src/agent/mod.rs]
     plan: Over a token threshold, replace tool_result contents older than two turns with placeholders; above a second threshold, summarize the head into one message.
     acceptance: [unit test with a long synthetic conversation, no benchmark regression]
   - id: W1-snapshots
@@ -177,7 +178,7 @@ items:
     result: "evolve/gen-3 (evolve/g3-5-w1-snapshots-shadow-git-snapshot)"
     title: Shadow-git snapshot per run; rejected attempt can be reverted
     source: {harness: OpenCode, repo: anomalyco/opencode, paths: [packages/opencode/src/snapshot/index.ts, packages/opencode/src/session/revert.ts]}
-    target: [artel/manager.py]
+    target: [src/manager/mod.rs]
     plan: Snapshot the deliverables directory before each run in a separate git dir; on rejection with "start over" guidance, restore it.
     acceptance: [unit test snapshot + restore]
 
@@ -186,10 +187,10 @@ items:
     wave: 2
     mode: design
     status: done
-    result: "feat/isolation-sandbox: opt-in `isolation.worktrees` — a git worktree per task (artel/worktree.py), pre-review merge of the base, merge into shared/ on acceptance, discard on START OVER, conflicts go back to the worker as a task comment (never overwritten); containers not done"
+    result: "feat/isolation-sandbox: opt-in `isolation.worktrees` — a git worktree per task (src/worktree.rs), pre-review merge of the base, merge into shared/ on acceptance, discard on START OVER, conflicts go back to the worker as a task comment (never overwritten); containers not done"
     title: Worker isolation — git worktree (or container) per task, merge on acceptance
     source: {harness: Archon / Gas Town / Qwen Code, repo: QwenLM/qwen-code, paths: [packages/core/src/services/gitWorktreeService.ts]}
-    target: [artel/manager.py, artel/project.py]
+    target: [src/manager/mod.rs, src/project.rs]
   - id: W2-execpolicy
     wave: 2
     mode: evolve
@@ -197,7 +198,7 @@ items:
     result: "evolve/gen-4 (merged by hand after a conflict with the System One change)"
     title: Command policy rules allow/prompt/forbidden with match/not_match examples validated at load
     source: {harness: Codex, repo: openai/codex, paths: [codex-rs/execpolicy/README.md]}
-    target: [artel/plugins/builtin_tools.py]
+    target: [src/tools/mod.rs]
     plan: >-
       Rules file (ARTEL_HOME/policy.yaml + project override): each rule has a command prefix or regex, a decision
       allow | prompt | forbidden, a justification, and match / not_match examples that are checked when the policy loads
@@ -213,7 +214,7 @@ items:
     note: "Study 2026-10: ECC ecc2/src/observability/mod.rs scores each tool call deterministically before any model (base tool risk + secret-file sensitivity + blast radius such as force-push or rm -rf + irreversibility, clamped to 0..1, thresholds review / confirm / block); use it as the cheap first pass and call the model reviewer only above the review threshold."
     title: Asynchronous trajectory risk reviewer; high risk switches later actions to blocking review
     source: {harness: Codex, repo: openai/codex, paths: [codex-rs/prompts/templates/guardian/classifier_instructions.md]}
-    target: [artel/manager.py]
+    target: [src/manager/mod.rs]
     plan: >-
       After each worker run, a cheap reviewer (System One or a small model) scores the trajectory's risk from the
       event log: destructive commands, writes outside the workspace, network exfiltration, secrets in output. Low risk:
@@ -224,10 +225,10 @@ items:
     wave: 2
     mode: design
     status: done
-    result: "feat/isolation-sandbox: opt-in `sandbox.mode` (artel/sandbox.py) — bubblewrap on Linux (verified for real), sandbox-exec profile on macOS (built, not run on a Mac), unsandboxed fallback with a note or `require: true` refusal; gates sandboxed on `sandbox.gates`"
+    result: "feat/isolation-sandbox: opt-in `sandbox.mode` (src/sandbox.rs) — bubblewrap on Linux (verified for real), sandbox-exec profile on macOS (built, not run on a Mac), unsandboxed fallback with a note or `require: true` refusal; gates sandboxed on `sandbox.gates`"
     title: bubblewrap sandbox for worker bash
     source: {harness: Codex, repo: openai/codex, paths: [codex-rs/linux-sandbox/README.md]}
-    target: [artel/plugins/builtin_tools.py]
+    target: [src/tools/mod.rs]
   - id: W2-fs-grants
     wave: 2
     mode: evolve
@@ -235,7 +236,7 @@ items:
     result: "evolve/gen-5 (evolve/g5-2-w2-fs-grants-explicit-read-write)"
     title: Explicit read/write grants per path
     source: {harness: OpenScience, repo: synthetic-sciences/openscience, paths: [ARCHITECTURE.md]}
-    target: [artel/tooling.py]
+    target: [src/tools/files.rs]
     plan: >-
       Per-role and per-project grants: read paths, write paths (default: workspace + shared deliverables; read-only
       refs). ToolContext.resolve enforces them for every file tool; the Codex runtime maps them to --add-dir / sandbox,
@@ -249,7 +250,7 @@ items:
     result: "evolve/gen-4 (merged by hand after a conflict with the System One change)"
     title: Bring cost back down — wave 1 raised the benchmark cost from $4.57 to $5.99 (+31%)
     source: {harness: Claude Code / Codex, repo: anthropics/claude-code, paths: [README.md]}
-    target: [artel/agent.py, artel/prompts.py, artel/manager.py, artel/runtimes/claude_code.py]
+    target: [src/agent/mod.rs, src/prompts.rs, src/manager/mod.rs, src/agent/subscription.rs]
     plan: >-
       Find where the tokens go (per role, per tool output) with the analytics already logged; then: prompt caching
       for the native runtime's stable system prefix, trimming repeated context given to reviewer / auditor, cheaper
@@ -261,11 +262,7 @@ items:
     mode: design
     status: partial
     result: >-
-      .github/workflows/ci.yml: ubuntu/macos/windows x Python 3.10/3.13 run the full suite, install.sh / install.ps1
-      into a temporary home cloning the checkout, then scripts/ci_smoke.py (scripted first run ends done, dashboard
-      answers /api/ready). Code made portable (UTF-8 I/O, POSIX shell via Git Bash on Windows, process-tree stop,
-      POSIX paths in journal keys, restart without execv on Windows). Open: a green run on macOS/Windows is not
-      yet observed; blocking merges on CI needs branch protection, and the evolution publish gate is not wired to it.
+      Replace legacy checks with locked Cargo builds, test the installed executable on each platform and validate release assets.
     title: CI on Linux, macOS and Windows — tests, installer and a scripted first run on every push
     source: {harness: OpenHands / Codex, repo: openai/codex, paths: [.github/workflows]}
     target: [.github/workflows]
@@ -282,7 +279,7 @@ items:
     note: "Study 2026-10: ECC ecc2/src/notifications.rs adds per-event toggles and quiet hours (cross-midnight) plus Slack/Discord webhook payloads; Fusion packages/engine/src/notification/ntfy-provider.ts uses ntfy topics with a click-through deep link to the task (no bot account needed) and packages/engine/src/remote-access/ manages a tailscale funnel / cloudflared tunnel instead of a reverse-proxy recipe. Two-way replies: A-hive-chat-reply."
     title: Use from the phone — authenticated remote dashboard and notifications (Telegram / webhook)
     source: {harness: Hermes Agent / OpenClaw, repo: NousResearch/hermes-agent, paths: [gateway/]}
-    target: [artel/web/server.py, artel/web/auth.py, artel/web/static/sw.js]
+    target: [src/web/routes.rs, src/web/auth.rs, ui/static/sw.js]
     plan: >-
       Optional remote mode: the dashboard binds beyond localhost only with a login token (generated, shown once,
       stored hashed) and HTTPS via a reverse proxy recipe. Notifications on waiting_human, done, update available:
@@ -294,8 +291,8 @@ items:
     status: done
     result: "evolve/gen-4 (merged by hand after a conflict with the System One change)"
     title: User time zone for every time shown (dashboard, CLI, notifications), e.g. Asia/Sakhalin
-    source: {harness: Arteliq, repo: MisterReds/arteliq, paths: [artel/web/index.html]}
-    target: [artel/web/index.html, artel/cli.py]
+    source: {harness: Arteliq, repo: MisterReds/arteliq, paths: [src/web/]}
+    target: [src/web/, src/cli/mod.rs]
     plan: >-
       Setting ui.timezone (IANA name, default: the browser's / system zone) editable on the Провайдеры page; all
       timestamps in the dashboard, CLI output and notifications rendered in it.
@@ -304,10 +301,10 @@ items:
     wave: 2
     mode: design
     status: done
-    result: "evolve.runtimes [claude_code, codex]: a limit moves implementation and benchmark to the next runtime, pause only when all are limited; baselines per (commit, runtime) (tests/test_evolve_runtimes.py)"
+    result: "evolve.runtimes [claude_code, codex]: a limit moves implementation and benchmark to the next runtime, pause only when all are limited; baselines per (commit, runtime)"
     title: Evolution across two subscriptions (Claude Code and Codex) so one provider's limit does not stop it
-    source: {harness: Arteliq, repo: MisterReds/arteliq, paths: [artel/evolve/engine.py]}
-    target: [artel/evolve/engine.py]
+    source: {harness: Arteliq, repo: MisterReds/arteliq, paths: [src/evolve/engine.rs]}
+    target: [src/evolve/engine.rs]
     plan: >-
       Implementation and benchmark can each run on Claude Code or Codex; when one provider pauses on a limit, the
       generation continues the remaining work on the other. Baselines are per runtime so comparisons stay fair.
@@ -320,23 +317,18 @@ items:
     status: done
     title: ACP runtime plugin — any ACP agent (Claude Code, Codex, Gemini, OpenHands) as a worker
     source: {harness: OpenHands, repo: OpenHands/OpenHands, paths: [docs/ACP_AGENTS.md]}
-    target: [artel/plugins/runtimes.py]
+    target: [src/routing.rs]
     result: >-
-      feat/acp-runtime — runtime `acp` (artel/runtimes/acp.py): ACP v1 client over stdio with presets chosen per role
-      (`acp:gemini`, `acp:claude`…); Arteliq's MCP proxy passed in session/new; session/update mirrored to the event
-      log; permissions and fs/* by role policy; resume in the same session; tests with a stand-in ACP agent;
-      handshake checked against the real Gemini CLI and the Claude ACP adapter.
+      Retired experiment. The ACP adapter was removed before the native migration and is outside the supported runtime set.
   - id: W3-dsh-runtime
     wave: 3
     mode: design
     status: done
     result: >-
-      Runtime `dsh` (artel/runtimes/dsh.py) on the official Python SDK; dsh plugins (profile packages and patch
-      layers) load unchanged, Arteliq tools over dsh-mcp-client; verified for real (boot, MCP tool discovery, missing-key
-      classification, no key used) and end to end against a stand-in SDK (tests/test_dsh.py)
+      Retired experiment. The SDK adapter was removed before the native migration. OpenAI-compatible endpoints remain available.
     title: DeepSeek Harness as a runtime plugin, so dsh plugins work inside Arteliq workers
     source: {harness: DeepSeek Harness, repo: deepseek-ai/deepseek-harness, paths: [docs/user/guide/python-sdk.md]}
-    target: [artel/plugins/runtimes.py]
+    target: [src/routing.rs]
   - id: W3-durable
     priority: core
     wave: 13
@@ -345,15 +337,15 @@ items:
     note: "Folded into M3-watchdog-resume (PLAN-1.0)."
     title: Durable turns and idempotent run receipts — resume mid-turn after a crash
     source: {harness: Pi / OpenScience, repo: badlogic/pi-mono, paths: [packages/durable/README.md]}
-    target: [artel/agent.py, artel/board.py]
+    target: [src/agent/mod.rs, src/board.rs]
   - id: W3-plugin-packages
     wave: 3
     mode: design
     status: done
-    result: "feat/plugin-packages: arteliq plugins install|list|show|enable|disable|update|remove (git, pip, path; ARTEL_HOME/plugins + plugins.json; static manifest, installed disabled), lifecycle events project_start / before_agent_start / agent_end / task_done / project_end / session_shutdown, failing plugins disabled with the error, dashboard section, examples/artel-plugin-hello"
-    title: Plugin packages (install from git/pip), lifecycle events before_agent_start / session_shutdown
+    result: "Local and HTTPS Git plugin packages, verified executables and role-specific tool lists. See examples/native-plugin."
+    title: Native tool plugins and lifecycle events
     source: {harness: Pi, repo: badlogic/pi-mono, paths: [packages/coding-agent/docs/extensions.md, packages/coding-agent/docs/packages.md]}
-    target: [artel/kernel.py, artel/packages.py, artel/manager.py, artel/runtimes/__init__.py, artel/web/]
+    target: [src/extensions/mod.rs, src/extensions/packages.rs, src/manager/mod.rs, src/routing.rs, ui/]
   - id: W3-state-machine
     wave: 13
     mode: design
@@ -361,7 +353,7 @@ items:
     note: "Study 2026-10: AgentTeams docs/design/teamharness/task-transition-engine.md and plugins/teamharness/contracts/task-transitions.json keep the table as a JSON contract file, route every change through one _transition_task entry, append a capped per-task history {ts, from, to, action, actor}, and reject out-of-order moves with an error naming the correct action. Folded into P6-fsm-orchestrator (PLAN-1.0)."
     title: Task as a state machine with executable transition gates
     source: {harness: StateM, repo: henryqin1997/statem, paths: [README.md]}
-    target: [artel/manager.py]
+    target: [src/manager/mod.rs]
     plan: >-
       Describe the task lifecycle (todo -> ready -> running -> review -> done / blocked) as a declarative table with an
       executable gate per transition (e.g. running -> review requires evidence; review -> done requires a reviewer
@@ -373,7 +365,7 @@ items:
     status: planned
     title: Fresh context per step, verified state outside the context
     source: {harness: LongHorizon-Harness, repo: AMAP-ML/LongHorizon-Harness, paths: [README.md]}
-    target: [artel/manager.py]
+    target: [src/manager/mod.rs]
     plan: >-
       For long tasks, split execution into steps; each step starts a fresh agent context fed only with the verified
       state (files, test results, a short progress file), not the previous transcript. The progress file is written by
@@ -384,11 +376,11 @@ items:
     wave: 11
     mode: design
     status: done
-    result: "covered by the plan lint (artel/planlint.py); a strong-model plan review was rejected in ORCHESTRATION v2"
+    result: "covered by the plan lint (src/manager/plan.rs); a strong-model plan review was rejected in ORCHESTRATION v2"
     note: "Folded into M1-expensive-diet (PLAN-1.0)."
     title: Plan review before execution; built-in Explore / Plan / Verification subagents
     source: {harness: Fusion / Claude Code, repo: lintsinghua/claude-code-book, paths: [en/Part-3-Advanced-Patterns/09-Sub-Agents-and-the-Fork-Pattern.md]}
-    target: [artel/manager.py]
+    target: [src/manager/mod.rs]
     plan: >-
       Before execution, a reviewer checks the plan: missing tasks, untestable criteria, wrong dependencies, oversized
       tasks. The planner revises once. Built-in subagent roles Explore (read-only search) and Verify (runs the checks)
@@ -402,7 +394,7 @@ items:
     note: "Folded into P7-knowledge-scopes (PLAN-1.0)."
     title: Two-phase memory — per-run extraction with secret redaction, then consolidation
     source: {harness: Codex, repo: openai/codex, paths: [codex-rs/memories/README.md]}
-    target: [artel/manager.py]
+    target: [src/manager/mod.rs]
     plan: >-
       Phase 1 after each run: extract durable facts (decisions, gotchas, commands that worked) with secrets redacted.
       Phase 2 periodically: consolidate into the worker's MEMORY.md and the project notes, dropping duplicates and stale
@@ -415,7 +407,7 @@ items:
     note: "Study 2026-10: Munder Difflin src/main/breaker.ts escalates one level per check (steer -> constrain -> stop, recovering a level per healthy check) on token velocity, error storms and no workspace progress; budgets should count work tokens, see A-munder-work-tokens. Folded into P6-fsm-orchestrator (PLAN-1.0)."
     title: Budget for the whole agent tree with threshold reminders
     source: {harness: Codex, repo: openai/codex, paths: [codex-rs/core/src/rollout_budget.rs]}
-    target: [artel/agent.py]
+    target: [src/agent/mod.rs]
     plan: >-
       One budget for a project's whole agent tree (tokens and USD-equivalent): workers, reviewers, auditors, manager.
       Reminders to the running agents at 50 / 80 / 95 %; at 100 % the project pauses (paused_budget) with a clear note.
@@ -427,7 +419,7 @@ items:
     note: "Study 2026-10: Munder Difflin src/main/hive.ts has agents write only to their own outbox while a single router delivers to inboxes (one committer, no index.lock races) and wakes an idle recipient with an inbox nudge."
     title: Agent mailbox and teams
     source: {harness: Claude Code / Gas Town, repo: lintsinghua/claude-code-book, paths: [en/Part-3-Advanced-Patterns/10-The-Coordinator-Pattern-Multi-Agent-Orchestration.md]}
-    target: [artel/plugins/board_tools.py]
+    target: [src/tools/mod.rs]
     plan: >-
       Workers can message each other through the board (mailbox per worker): ask a teammate a question, hand over a
       finding. Messages are events, visible in the feed; a worker reads its mailbox at the start of each run.
@@ -439,7 +431,7 @@ items:
     status: planned
     title: Automations — schedule and event triggers
     source: {harness: OpenHands / Qwen Code, repo: QwenLM/qwen-code, paths: [packages/core/src/services/cronScheduler.ts]}
-    target: [artel/web/server.py]
+    target: [src/web/routes.rs]
     plan: >-
       Schedules and event triggers for goals: run a goal every day at a time (in the user's time zone), or when a
       project finishes, or on a webhook. Managed on a dashboard page; each firing creates a normal project.
@@ -454,7 +446,7 @@ items:
     result: "AGENTS.md / CLAUDE.md / GEMINI.md / .clinerules, nearest wins, 16 KiB cap"
     title: Project instruction files — AGENTS.md / CLAUDE.md / GEMINI.md / .clinerules read into every agent's context
     source: {harness: Codex / Claude Code / Gemini CLI, repo: openai/codex, paths: [docs/agents_md.md], license: Apache-2.0}
-    target: [artel/manager.py, artel/project.py, artel/prompts.py]
+    target: [src/manager/mod.rs, src/project.rs, src/prompts.rs]
     plan: >-
       The de-facto standard every major coding agent reads. Find instruction files in the project's work directory and
       its parents up to the repository root (AGENTS.md first, then CLAUDE.md, GEMINI.md, .clinerules, nearest wins),
@@ -469,7 +461,7 @@ items:
     result: "external MCP servers per role; judges only read_only servers; secrets by variable name"
     title: External MCP servers for agents — configured once, available to every runtime (Playwright browser preset)
     source: {harness: Claude Code / Gemini CLI / goose / Cline, repo: anomalyco/opencode, paths: [packages/opencode/src/mcp], license: MIT}
-    target: [artel/runtimes/mcp_client.py, artel/plugins/builtin_tools.py, artel/runtimes/claude_code.py, artel/runtimes/codex.py]
+    target: [src/extensions/rpc.rs, src/tools/mod.rs, src/agent/subscription.rs, src/agent/subscription.rs]
     plan: >-
       `mcp_servers:` in artel.yaml (stdio / http, env from variables, per-role allow list). The native runtime lists
       their tools and calls them as Arteliq tools (logged, policy-checked); Claude Code and Codex get them in their own
@@ -483,7 +475,7 @@ items:
     status: planned
     title: Subagents on demand — a worker delegates a sub-question to a child agent with a fresh context and gets a summary back
     source: {harness: Claude Code / OpenCode / Deep Agents / Hermes, repo: anomalyco/opencode, paths: [packages/opencode/src/tool/task.ts], license: MIT}
-    target: [artel/plugins/builtin_tools.py, artel/agent.py, artel/manager.py]
+    target: [src/tools/mod.rs, src/agent/mod.rs, src/manager/mod.rs]
     plan: >-
       A `delegate` tool: description + kind (explore / verify / general), runs a child agent on the same runtime with
       read-only or workspace grants, its own turn limit and the parent's budget (W3-tree-budget), returns only the
@@ -497,7 +489,7 @@ items:
     status: planned
     title: web_search and web_fetch for the native runtime (CLI runtimes already have their own)
     source: {harness: Gemini CLI / OpenCode, repo: anomalyco/opencode, paths: [packages/opencode/src/tool/websearch.ts, packages/opencode/src/tool/webfetch.ts], license: MIT}
-    target: [artel/plugins/builtin_tools.py]
+    target: [src/tools/mod.rs]
     plan: >-
       web_fetch: URL to readable text (HTML stripped, size cap, spill to file), allowed by the command policy's
       network rules; web_search through a configured provider (search API key in an environment variable) with
@@ -510,7 +502,7 @@ items:
     status: planned
     title: User hooks from the config — shell commands on before_tool / after_tool / task_done / project_end, can block a tool call
     source: {harness: Claude Code / Crush / Qwen Code, repo: anthropics/claude-code, paths: [CHANGELOG.md, plugins], license: proprietary (behaviour only)}
-    target: [artel/kernel.py, artel/plugins/builtin_tools.py]
+    target: [src/extensions/mod.rs, src/tools/mod.rs]
     plan: >-
       `hooks:` in artel.yaml maps lifecycle events to shell commands; the event is passed as JSON on stdin, a non-zero
       exit with a message blocks a before_tool call and returns the message to the agent; timeouts and failures are
@@ -523,7 +515,7 @@ items:
     status: planned
     title: Headless runs and GitHub — `arteliq run --json`, a GitHub Action, @artel in issues and pull requests
     source: {harness: Claude Code / Gemini CLI / Codex / OpenHands, repo: openai/codex, paths: [docs/exec.md], license: Apache-2.0}
-    target: [artel/cli.py, .github/actions/artel/action.yml, docs/CI.md]
+    target: [src/cli/mod.rs, .github/actions/artel/action.yml, docs/CI.md]
     plan: >-
       Non-interactive mode with stable JSON events on stdout and exit codes by outcome; a composite GitHub Action that
       installs Arteliq, runs a goal from an issue or a review request with the repository as the work directory and
@@ -537,7 +529,7 @@ items:
     note: "Folded into P10-quality-profiles (PLAN-1.0)."
     title: Diagnostics after every edit — language server or linter errors returned in the same turn
     source: {harness: OpenCode / Crush / Qwen Code / Aider, repo: anomalyco/opencode, paths: [packages/opencode/src/lsp], license: MIT}
-    target: [artel/plugins/builtin_tools.py, artel/diagnostics.py]
+    target: [src/tools/mod.rs, src/doctor.rs]
     plan: >-
       After write_file / edit_file, run a fast checker for the file's language (pyright / ruff for Python, tsc for
       TypeScript, a configured command otherwise; LSP servers when installed) and append new errors to the tool
@@ -550,7 +542,7 @@ items:
     status: planned
     title: Repo map — a ranked map of the codebase's files and symbols in the worker's context
     source: {harness: Aider, repo: Aider-AI/aider, paths: [aider/repomap.py], license: Apache-2.0}
-    target: [artel/repomap.py, artel/manager.py]
+    target: [src/retrieval.rs, src/manager/mod.rs]
     plan: >-
       Extract definitions and references per file (Python ast; tree-sitter when installed), rank files by references
       and relevance to the task (retrieval.rank), fit the top of the map into a token budget and add it to the task
@@ -564,7 +556,7 @@ items:
     note: "Folded into P7-controls (PLAN-1.0)."
     title: Rewind from the dashboard — every accepted step is a checkpoint a person can return a task or the deliverables to
     source: {harness: Claude Code / Cline / Gemini CLI, repo: anomalyco/opencode, paths: [packages/opencode/src/session/revert.ts], license: MIT}
-    target: [artel/snapshot.py, artel/web/server.py, artel/web/index.html]
+    target: [src/workspace.rs, src/web/routes.rs, src/web/]
     plan: >-
       Snapshots already exist (W1-snapshots) but only Arteliq restores them on a rejection. List checkpoints per task
       with their diff, restore one (deliverables and the task's state) by a button or `artel rewind`, recorded in the
@@ -578,7 +570,7 @@ items:
     note: "Folded into P10-fix-discipline (PLAN-1.0)."
     title: Bundled methodology skills — brainstorm, bite-sized plan, TDD, verification, systematic debugging, spec
     source: {harness: Superpowers / Spec Kit, repo: obra/superpowers, paths: [skills], license: MIT}
-    target: [artel/data/skills/, artel/skills.py]
+    target: [data/skills/, src/skills.rs]
     plan: >-
       Import the most-starred methodology as skills with attribution (MIT), adapted to Arteliq's roles: planner uses
       brainstorm and plan, workers TDD and verification-before-completion, reviewer the two-stage review. Measured
@@ -592,7 +584,7 @@ items:
     note: "Folded into P7-intent (PLAN-1.0)."
     title: Spec artifacts — constitution and spec per project, kept in sync with the plan and audited against
     source: {harness: Spec Kit / OpenSpec / MetaGPT, repo: github/spec-kit, license: MIT}
-    target: [artel/manager.py, artel/prompts.py, artel/web/index.html]
+    target: [src/manager/mod.rs, src/prompts.rs, src/web/]
     plan: >-
       The planner writes SPEC.md (what and why, requirements as checkable statements) before tasks; an optional
       CONSTITUTION.md (project principles) is respected by every role; the auditor checks the result against SPEC.md
@@ -605,7 +597,7 @@ items:
     status: planned
     title: Owner profile (USER.md) — what the team knows about the person it works for, learned and editable
     source: {harness: OpenClaw / Hermes Agent, repo: NousResearch/hermes-agent, license: MIT}
-    target: [artel/project.py, artel/manager.py, artel/web/index.html]
+    target: [src/project.rs, src/manager/mod.rs, src/web/]
     plan: >-
       ARTEL_HOME/USER.md (language, time zone, preferences, standing rules) read by every role; the librarian proposes
       additions from the owner's comments and answers, the owner approves them in the dashboard; never stores secrets.
@@ -617,7 +609,7 @@ items:
     status: planned
     title: More channels — Slack and Discord next to Telegram, one channel interface
     source: {harness: OpenClaw / Hermes Agent, repo: openclaw/openclaw, license: MIT}
-    target: [artel/channels/, artel/telegram.py]
+    target: [src/chat/, src/telegram.rs]
     plan: >-
       Extract a channel interface from the Telegram bot (pairing, status, goals, replies to waiting tasks,
       notifications), implement Slack (Socket Mode) and Discord bots on it; tokens only from environment variables.
@@ -629,7 +621,7 @@ items:
     status: planned
     title: Execution backends — Docker container and SSH host per task next to the local sandbox
     source: {harness: OpenHands / Hermes Agent / DeerFlow, repo: OpenHands/OpenHands, license: MIT}
-    target: [artel/sandbox.py, artel/worktree.py, artel/plugins/builtin_tools.py]
+    target: [src/sandbox.rs, src/worktree.rs, src/tools/mod.rs]
     plan: >-
       A backend interface for bash and file tools: local (today), docker (a container per task with the worktree
       mounted, image configurable), ssh (a remote host with a synced worktree). Chosen per project; grants and the
@@ -642,7 +634,7 @@ items:
     status: planned
     title: Each worker has its own screen — a private virtual display in its workspace, never the owner's screen
     source: {harness: Anthropic computer-use reference / OpenClaw, repo: anthropics/claude-quickstarts, paths: [computer-use-demo], license: MIT}
-    target: [artel/screen.py, artel/plugins/builtin_tools.py, artel/project.py, artel/web/index.html]
+    target: [src/manager/review.rs, src/tools/mod.rs, src/project.rs, src/web/]
     after: [C-exec-backends]
     plan: >-
       Part of a worker's workspace, like its folder and memory: when a worker needs to see or operate something visual,
@@ -660,7 +652,7 @@ items:
     status: planned
     title: Best of N for hard tasks — several workers (or runtimes) on one task in separate worktrees, the reviewer picks
     source: {harness: Orca / Qwen Code Agent Arena, repo: stablyai/orca, license: MIT}
-    target: [artel/manager.py, artel/worktree.py]
+    target: [src/manager/mod.rs, src/worktree.rs]
     plan: >-
       For tasks marked hard (System One difficulty or the planner), run N attempts in parallel worktrees, possibly on
       different runtimes; the reviewer compares them and merges the best; cost shown per attempt; off by default,
@@ -673,7 +665,7 @@ items:
     status: planned
     title: Evolution keeps an archive of variants, not only a champion — parents sampled for diversity
     source: {harness: Darwin Gödel Machine / OpenEvolve, repo: jennyzzt/dgm, license: Apache-2.0}
-    target: [artel/evolve/engine.py]
+    target: [src/evolve/engine.rs]
     plan: >-
       Every measured variant stays in an archive with its scores per task; new candidates may branch from a
       non-champion variant that is best on some tasks (quality-diversity), so improvements that first cost a little
@@ -688,7 +680,7 @@ items:
     after: [C-mcp-client]
     title: Reverse-engineering pack (REA) — workers can investigate binaries, JS/Electron bundles, .NET, APKs and websites
     source: {harness: REA (Reverse Engineer Anything), repo: morluto/rea, paths: [README.md, docs/mcp-contracts.md], license: MIT}
-    target: [artel/packs/rea.py, artel/providers.py, artel/web/index.html]
+    target: [src/manager/plan.rs, src/providers/mod.rs, src/web/]
     plan: >-
       An optional capability pack on top of C-mcp-client: installed on demand (it needs Node.js 22+, so Node is
       installed only when this pack is turned on), registered as an MCP server for the roles that get it, its
@@ -712,15 +704,15 @@ items:
       - ecc2/README.md
       license: MIT
     target:
-    - artel/evolve/engine.py
-    - artel/evolve/bench.py
+    - src/evolve/engine.rs
+    - src/evolve/bench.rs
     plan: 'Policy.decide today accepts a free hypothesis on any pass-rate or partial gain from one benchmark run,
       which is noise on a 7-task suite. Port ECC2''s PromotionPolicy.compare: run candidate and champion with repeats
       >= min_samples on the same tasks, pair results per (task, repeat), compute candidate mean, baseline mean, mean
       delta and win rate (share of pairs where the candidate scores higher); accept only when all three thresholds
       hold (defaults min_samples 2, min_mean_delta 0.05 on partial score, min_win_rate 0.5) and record every failed
       threshold in the decision reason. Roadmap adoption (Policy.adopt) is unchanged. Touches the measured-evolution
-      pillar, so it is designed by hand and covered by tests/test_invariants.py.'
+      pillar, so it is designed by hand and covered by Rust integration and module tests.'
     acceptance:
     - 'unit test: a candidate that wins one noisy run but loses the paired mean is rejected with the failing threshold
       named'
@@ -740,10 +732,10 @@ items:
       - ecc2/src/session/manager.rs
       license: MIT
     target:
-    - artel/runtimes/claude_code.py
-    - artel/runtimes/codex.py
-    - artel/manager.py
-    - artel/board.py
+    - src/agent/subscription.rs
+    - src/agent/subscription.rs
+    - src/manager/mod.rs
+    - src/board.rs
     plan: 'Arteliq writes run heartbeats (board.heartbeat) but nothing reads them (board.stale_runs is unused), and
       the Claude Code / Codex runtimes only have a 40-minute wall timeout. Following ECC2''s enforce_session_heartbeats:
       the runtimes record the time of the last stream event; a watchdog thread kills the subprocess after runtimes.idle_timeout_s
@@ -771,10 +763,10 @@ items:
       - packages/engine/src/scheduler.ts
       license: MIT
     target:
-    - artel/plugins/board_tools.py
-    - artel/board.py
-    - artel/manager.py
-    - artel/prompts.py
+    - src/tools/mod.rs
+    - src/board.rs
+    - src/manager/mod.rs
+    - src/prompts.rs
     plan: 'Workers share one deliverables directory and run in parallel (budgets.max_parallel), so two tasks can edit
       the same file at once; worktree isolation (W2-worktree-isolation) is a larger structural change. Cheaper step
       from Fusion: TASK_ITEM gets an optional `files` list (paths or `dir/*` prefixes) the task writes; the board
@@ -799,9 +791,9 @@ items:
       - packages/engine/src/healing/stuck-task-detector.ts
       license: MIT
     target:
-    - artel/agent.py
-    - artel/runtimes/claude_code.py
-    - artel/runtimes/codex.py
+    - src/agent/mod.rs
+    - src/agent/subscription.rs
+    - src/agent/subscription.rs
     plan: 'LoopDetector only counts identical consecutive calls, so A,B,A,B cycles (edit the same lines, rerun the
       same failing test) are never caught. Add Fusion''s window: keep the last 40 fingerprints (tool name + sha256
       prefix of whitespace-collapsed args); with at least 20 samples and unique/total <= 0.25, warn once with a corrective
@@ -823,8 +815,8 @@ items:
       - packages/engine/src/execution-block-classifier.ts
       license: MIT
     target:
-    - artel/failures.py
-    - artel/manager.py
+    - src/routing.rs
+    - src/manager/mod.rs
     plan: 'failures.classify knows limit / setup / work, so ECONNRESET, ETIMEDOUT, EAI_AGAIN or ''socket hang up''
       burn attempts and trip the circuit breaker, and ENOSPC / EROFS / ENOMEM are retried uselessly. Add Fusion''s
       exact-code classes: ''network'' (retry after backoff, attempt not counted, at most 5 times in a row, then human)
@@ -846,9 +838,9 @@ items:
       - packages/engine/src/executor/create-review-dispute-tool.ts
       license: MIT
     target:
-    - artel/plugins/board_tools.py
-    - artel/manager.py
-    - artel/prompts.py
+    - src/tools/mod.rs
+    - src/manager/mod.rs
+    - src/prompts.rs
     plan: 'A wrong rejection today costs attempts until the circuit breaker fires. Add a worker tool review_dispute(criterion,
       rationale) usable on a task with a REJECTED verdict; it records an open dispute (board comment + review/dispute
       event) and does not change the verdict. The next reviewer sees open disputes in its card and review_verdict
@@ -875,9 +867,9 @@ items:
       - backend/tests/test_json_acceptance.py
       license: MIT
     target:
-    - artel/manager.py
-    - artel/plugins/board_tools.py
-    - artel/prompts.py
+    - src/manager/mod.rs
+    - src/tools/mod.rs
+    - src/prompts.rs
     plan: 'Every criterion is judged by the reviewer model, and evidence is free text. Port DeerFlow''s leaf families
       as a new module used by Manager.run_gates: `file:<path> exists|non-empty|json-valid` (resolved under shared/,
       bounded read 50 KB) and `tests_passed:<command>` bound to a recorded bash call of the task''s runs (event log)
@@ -906,8 +898,8 @@ items:
       - core/framework/sentinel/store.py
       license: Apache-2.0
     target:
-    - artel/web/server.py
-    - artel/manager.py
+    - src/web/routes.rs
+    - src/manager/mod.rs
     plan: W2-remote-and-notify sends notifications out; Hive's Sentinel also takes the answer back. When a task goes
       to a person (needs_human, policy prompt), the message carries a `ref:` token = HMAC(escalation id) under a per-install
       secret (0600 file). A Telegram getUpdates long-poll (outbound only, works behind NAT, no open port) receives
@@ -932,9 +924,9 @@ items:
       - core/framework/sentinel/classifier.py
       license: Apache-2.0
     target:
-    - artel/manager.py
-    - artel/decide.py
-    - artel/prompts.py
+    - src/manager/mod.rs
+    - src/guardian.rs
+    - src/prompts.rs
     plan: 'A worker''s task_block(needs_human=true) goes straight to a person, including blocks that only ask for
       permission to continue. As in Hive''s park classifier: hard blockers (setup failure class, policy prompt) always
       escalate; otherwise a decision point ''escalation_filter'' (System One when connected, else one call of the
@@ -962,9 +954,9 @@ items:
       - shared/lib/agentteams-env.sh
       license: Apache-2.0
     target:
-    - artel/plugins/builtin_tools.py
-    - artel/runtimes/claude_code.py
-    - artel/runtimes/codex.py
+    - src/tools/mod.rs
+    - src/agent/subscription.rs
+    - src/agent/subscription.rs
     plan: 'The native bash tool runs with the full os.environ, so any worker command (or a prompt-injected one) can
       read ANTHROPIC_API_KEY, OPENAI_API_KEY, notification tokens. AgentTeams keeps real credentials in the gateway
       and gives workers only scoped keys. Arteliq version: one function builds the worker env: drop variables matching
@@ -990,9 +982,9 @@ items:
       - skills/deep-interview/SKILL.md
       license: MIT
     target:
-    - artel/manager.py
-    - artel/prompts.py
-    - artel/plugins/board_tools.py
+    - src/manager/mod.rs
+    - src/prompts.rs
+    - src/tools/mod.rs
     plan: A goal typed on a phone is often vague and the whole team spends on a guess. Before planning, one cheap
       call scores clarity of goal, constraints and success criteria (0..1) and computes ambiguity = 1 - (0.4 goal
       + 0.3 constraints + 0.3 criteria) as in deep-interview. Above planning.ambiguity_threshold (default 0.4) the
@@ -1015,8 +1007,8 @@ items:
       - src/verification/tier-selector.ts
       license: MIT
     target:
-    - artel/manager.py
-    - artel/snapshot.py
+    - src/manager/mod.rs
+    - src/workspace.rs
     plan: The reviewer runs on the same model and effort for a one-line fix and a 30-file change. Use the shadow-git
       snapshot already taken before each attempt to get files and lines changed; tier LIGHT (<5 files, <100 lines,
       gates exist and pass) uses the cheap model and low effort, THOROUGH (>20 files or security-sensitive paths)
@@ -1038,8 +1030,8 @@ items:
       - src/notifications/redact.ts
       license: MIT
     target:
-    - artel/kernel.py
-    - artel/tooling.py
+    - src/extensions/mod.rs
+    - src/tools/files.rs
     plan: 'Nothing in Arteliq masks tokens: a key printed by a command lands in events.jsonl, the dashboard feed and
       the reviewer''s context. Port redactTokens'' patterns (sk-ant-api, sk-, ghp_/gho_/ghs_/github_pat_, xox*/xapp,
       Telegram bot tokens, AKIA, Bearer values) plus the literal values of secret environment variables known to Arteliq;
@@ -1064,10 +1056,10 @@ items:
       - src/main/usage.ts
       license: MIT
     target:
-    - artel/runtimes/claude_code.py
-    - artel/project.py
-    - artel/agent.py
-    - artel/analytics.py
+    - src/agent/subscription.rs
+    - src/project.rs
+    - src/agent/mod.rs
+    - src/analytics.rs
     plan: The Claude Code runtime adds cache_read_input_tokens into input_tokens, so budgets.max_total_tokens and
       the dashboard's token figures grow with the request count against a fixed cached context (Munder found cache
       reads were ~99% of the counted figure). Record input, output, cache_creation and cache_read separately in project
@@ -1136,7 +1128,7 @@ items:
     status: planned
     title: "Re-specify U3 and U4: absolute expensive cap for S, share for L; U4 against the control arm"
     source: {harness: Arteliq, repo: MisterReds/arteliq, paths: [docs/SPEC.md]}
-    acceptance: ["SPEC §1 and artel/data/acceptance/S.yaml updated on the owner's decision"]
+    acceptance: ["SPEC §1 and data/acceptance/S.yaml updated on the owner's decision"]
   - id: M1-preflight
     wave: 11
     mode: design

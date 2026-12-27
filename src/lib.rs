@@ -36,6 +36,7 @@ pub mod refine;
 pub mod reports;
 pub mod result_run;
 pub mod retrieval;
+pub mod roadmap;
 pub mod routing;
 pub mod runner;
 pub mod sandbox;
