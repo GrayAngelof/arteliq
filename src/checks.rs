@@ -123,6 +123,12 @@ fn segments(cmd: &str) -> Vec<String> {
     }
     out
 }
+pub fn leading_absent(c: &Config, cmd: &str) -> bool {
+    let Some(s) = segments(cmd).into_iter().next() else {
+        return false;
+    };
+    !missing(c, &[s]).is_empty()
+}
 pub fn missing(c: &Config, checks: &[String]) -> Vec<String> {
     let vars = process::agent_env(c, "native");
     let dirs = vars

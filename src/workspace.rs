@@ -215,6 +215,9 @@ impl Snapshot {
             .into_iter()
             .collect())
     }
+    pub fn contains(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
     pub fn changes(&self) -> Result<Vec<PathBuf>> {
         self.diff(&self.root)
     }
