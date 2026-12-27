@@ -1,10 +1,15 @@
 use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
+// A reset discards a worker's edits. A mention of "discard" or a
+// negated suggestion in the middle of a sentence is not a directive.
 static RESET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b(?:start(?:ing)?\s+(?:over|from\s+scratch)|revert|discard)\b|нач(?:ни|ать) заново",
-    )
+    Regex::new(concat!(
+        r"(?im)(?:^|[.!])[\t ]*(?:please[\t ]+)?(?:",
+        r"start over|start from scratch(?: with [^.!?\r\n]{1,120})?|",
+        r"revert (?:the|these) changes|discard (?:this|the) attempt|начни заново",
+        r")[\t ]*(?:[.!]|$)"
+    ))
     .unwrap()
 });
 impl Manager<'_> {
@@ -234,9 +239,97 @@ impl Manager<'_> {
             || number(&post["seq"]) <= number(&snap["seq"])
             || post["tree"] != Snapshot::take(&p.shared, &self.objects())?.save()?
         {
-            return self.note("snapshot_preserved", metadata);
+            self.note("snapshot_preserved", metadata)?;
+            return p.board.comment(id,"manager","Kept the current files because a reset could discard other work. Redo only this task's changes.");
         }
         Snapshot::load(&p.shared, &self.objects(), key)?.restore()?;
         self.note("snapshot_restore", metadata)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::Config, project::Create};
+    use std::fs;
+
+    #[test]
+    fn only_a_direct_restart_request_can_reset_files() {
+        for yes in [
+            "START OVER",
+            "Please start over.",
+            "start from scratch with a new approach",
+            "revert the changes",
+            "Discard this attempt",
+            "Wrong approach. START OVER.",
+            "Начни заново.",
+        ] {
+            assert!(RESET.is_match(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "Please do not start over.",
+            "Don't discard this attempt.",
+            "Do not revert the changes.",
+            "Never mention START OVER.",
+            "discard the unrelated log line",
+            "Document the revert command",
+            "restart the server",
+            "Не надо начинать заново.",
+            "START OVER is not required.",
+        ] {
+            assert!(!RESET.is_match(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn rollback_is_bound_to_one_unchanged_solo_submission() -> Result<()> {
+        for scenario in [
+            "solo", "parallel", "external", "changed", "resumed", "missing",
+        ] {
+            let dir = tempfile::tempdir()?;
+            let c = Config::at(dir.path().join("home"), None)?;
+            let external = dir.path().join("owner");
+            fs::create_dir(&external)?;
+            let p = Project::create(
+                &c,
+                "Review",
+                Create {
+                    workdir: (scenario == "external").then_some(external.as_path()),
+                    ..Default::default()
+                },
+            )?;
+            let stop = Stop::default();
+            let mut manager = Manager::new(&p, &stop);
+            let id = p.board.add(NewTask::work("Test"))?;
+            let path = p.shared.join("owned.md");
+            fs::write(&path, "original")?;
+            let tree = || Snapshot::take(&p.shared, &manager.objects())?.save();
+            manager.note(
+                "snapshot",
+                json!({"task_id":id,"tree":tree()?,"parallel":scenario=="parallel"}),
+            )?;
+            fs::write(&path, "proposal")?;
+            if scenario != "missing" {
+                manager.note("submission", json!({"task_id":id,"tree":tree()?}))?;
+            }
+            if scenario == "changed" {
+                fs::write(&path, "owner edit")?;
+            }
+            manager.resumed = scenario == "resumed";
+            manager.restore(&id)?;
+            let expected = match scenario {
+                "solo" => "original",
+                "changed" => "owner edit",
+                _ => "proposal",
+            };
+            assert_eq!(fs::read_to_string(&path)?, expected, "{scenario}");
+            let event = if scenario == "solo" {
+                "manager/snapshot_restore"
+            } else {
+                "manager/snapshot_preserved"
+            };
+            assert_eq!(p.log.read(0, 10, &[event])?.len(), 1);
+        }
+        Ok(())
     }
 }
