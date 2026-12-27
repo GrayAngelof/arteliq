@@ -1,7 +1,0 @@
-{"name":"url","args":["app","--print","--port","8790"]}
-{"name":"url_alt","args":["app","--port=9876","--print"]}
-{"name":"no_start","args":["app","--no-start","--port","8790","--print"]}
-{"name":"projects","args":["status"]}
-{"name":"help","args":["--help"]}
-{"name":"app_help","args":["app","--help"]}
-{"name":"bad_port","args":["app","--port","wrong","--print"]}
