@@ -50,6 +50,7 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
         ["favicon.svg" | "favicon.ico"] => asset("static/favicon.svg"),
         [a @ ("sw.js" | "manifest.webmanifest")] => asset(&format!("static/{a}")),
         ["static", ..] => asset(&path.join("/")),
+        ["api", "evolution"] => Ok(ok(crate::evolve::store::views(&cfg, remote)?)),
         ["api", "version"] => Ok(ok(
             json!({"name":"arteliq","version":VERSION,"pid":std::process::id(),"remote":remote}),
         )),

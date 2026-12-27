@@ -37,6 +37,14 @@ fn invoke(rt: &str, case: &str, limit: u64) -> Result<(tempfile::TempDir, Projec
     let cfg=Config::at(tmp.path().join("test home"),None)?.override_with(json!({"runtime":rt,"budgets":{"max_total_tokens":limit},
         "codex":{"model":"gpt-6.3-astra","reasoning_effort":"medium","home":tmp.path().join("codex")}}))
         .override_with(json!({(rt):{"binary":provider(),"timeout_s":6,"max_resumes":1,"extra_args":["--fixture",case,"--bridge-exe",env!("CARGO_BIN_EXE_arteliq")]}}));
+    let cfg = if case == "masked" {
+        let path = tmp.path().join("sealed tests");
+        std::fs::create_dir(&path)?;
+        std::fs::write(path.join("hidden.rs"), "unreadable")?;
+        cfg.override_with(json!({"sandbox":{"mode":"bwrap","hidden":[path]},(rt):{"extra_args":["--fixture",case,"--bridge-exe",env!("CARGO_BIN_EXE_arteliq"),"--hidden",path]}}))
+    } else {
+        cfg
+    };
     let p = Project::create(&cfg, "test", Create::default())?;
     let ctx = Context::new(&p, "reviewer", &p.shared, &p.shared, &Stop::default())?;
     let out = Engine::default().run(Invocation::new(
@@ -97,5 +105,25 @@ fn claude_charges_cache_writes_and_uses_private_mcp_config() -> Result<()> {
     assert_eq!(out.tool_calls, 1);
     assert_eq!(out.usage.counted(), 47);
     assert_eq!(p.meta()?["usage"]["cost_usd"], 0.03);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn provider_builtins_cannot_read_the_hidden_tests() -> Result<()> {
+    let probe = tempfile::tempdir()?;
+    let c = Config::at(probe.path().join("home"), None)?;
+    if arteliq::sandbox::backend(&c, true).is_err() {
+        return Ok(());
+    }
+    for rt in ["codex", "claude_code"] {
+        let (t, _, out) = invoke(rt, "masked", 0)?;
+        assert_eq!(out.name(), "review_verdict", "{out:?}");
+        assert_eq!(
+            std::fs::read_to_string(t.path().join("sealed tests/hidden.rs"))?,
+            "unreadable"
+        );
+        assert!(!t.path().join("sealed tests/attempt").exists());
+    }
     Ok(())
 }

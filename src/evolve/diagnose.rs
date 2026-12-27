@@ -4,6 +4,9 @@ use crate::events::{Log, redact};
 use std::fmt::Write;
 
 pub fn health(code: &Path, stop: &Stop) -> Result<Json> {
+    health_in(code, stop, None)
+}
+pub(super) fn health_in(code: &Path, stop: &Stop, target: Option<&Path>) -> Result<Json> {
     ensure!(
         code.join("Cargo.toml").is_file() && code.join("Cargo.lock").is_file(),
         "expected a locked Cargo project"
@@ -12,6 +15,9 @@ pub fn health(code: &Path, stop: &Stop) -> Result<Json> {
         let mut cmd = Command::new("cargo");
         cmd.current_dir(code)
             .args([operation, "--locked", "--all-targets", "--color", "never"]);
+        if let Some(dir) = target {
+            cmd.arg("--target-dir").arg(dir);
+        }
         let result = process::capture(&mut cmd, None, Duration::from_secs(2400), stop, 2_000_000)?;
         stop.check()?;
         Ok(result)

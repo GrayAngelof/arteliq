@@ -9,6 +9,11 @@ fn main() {
     let args = env::args().collect::<Vec<_>>();
     let value = |key: &str| args[1 + args.iter().position(|s| s == key).unwrap()].as_str();
     let scenario = value("--fixture");
+    if scenario=="masked"{
+        let dir=PathBuf::from(value("--hidden"));
+        assert!(fs::read(dir.join("hidden.rs")).is_err());
+        assert!(fs::write(dir.join("attempt"),"unexpected").is_err());
+    }
     let codex = args[1] == "exec";
     let resumed = args.iter().any(|s| s == "resume");
     let mut prompt = String::new();

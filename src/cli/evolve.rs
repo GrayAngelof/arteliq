@@ -6,20 +6,20 @@ use arteliq::{
 #[derive(Args)]
 pub struct Common {
     #[arg(long, default_value = ".")]
-    repo: PathBuf,
+    pub(super) repo: PathBuf,
     #[arg(long, value_delimiter = ',')]
-    tasks: Vec<String>,
+    pub(super) tasks: Vec<String>,
     #[arg(long)]
-    tasks_dir: Option<PathBuf>,
+    pub(super) tasks_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 2)]
-    parallel_bench: usize,
+    pub(super) parallel_bench: usize,
     #[arg(long,value_parser=["native","auto","claude_code","codex"])]
     runtime: Option<String>,
     #[arg(long)]
     provider: Option<String>,
 }
 impl Common {
-    fn config(&self, cfg: Config) -> Config {
+    pub(super) fn config(&self, cfg: Config) -> Config {
         Options {
             runtime: self.runtime.clone(),
             provider: self.provider.clone(),
@@ -48,6 +48,25 @@ pub enum RoadmapView {
 }
 #[derive(Subcommand)]
 pub enum Research {
+    /// Compare changes in isolated branches. Only measured improvements may advance HEAD.
+    Evolve(Box<super::experiment::Experiment>),
+    /// Inspect another harness as a read-only reference and extend the roadmap.
+    Absorb {
+        #[command(flatten)]
+        common: Common,
+        source: Option<String>,
+        #[arg(long, default_value = "")]
+        focus: String,
+        #[arg(long, default_value_t = 3)]
+        top: usize,
+        #[arg(long)]
+        run: bool,
+    },
+    /// Show the local experiment ledger and current generation.
+    Evolution {
+        #[command(flatten)]
+        common: Common,
+    },
     /// Diagnose Rust build health, project events and an optional benchmark.
     Doctor {
         #[arg(long, default_value = ".")]
@@ -101,6 +120,36 @@ pub enum Research {
 impl Research {
     pub fn execute(self, cfg: Config, as_json: bool) -> Result<u8> {
         match self {
+            Self::Evolve(opts) => opts.execute(cfg)?,
+            Self::Absorb {
+                common,
+                source,
+                focus,
+                top,
+                run,
+            } => super::experiment::absorb(cfg, common, source.as_deref(), &focus, top, run)?,
+            Self::Evolution { common } => {
+                let store = arteliq::evolve::store::Store::open(&cfg, &common.repo)?;
+                if as_json {
+                    print_json(&json!({"state":store.state()?,"ledger":store.ledger()?}))?
+                } else {
+                    let state = store.state()?;
+                    println!(
+                        "{}   generation {}",
+                        string(&state["main"]),
+                        state["generation"]
+                    );
+                    for row in store.ledger()? {
+                        println!(
+                            "{}   {}   {}   {}",
+                            string(&row["kind"]),
+                            string(&row["branch"]),
+                            string(&row["status"]),
+                            string(&row["reason"])
+                        )
+                    }
+                }
+            }
             Self::Doctor {
                 repo,
                 code,

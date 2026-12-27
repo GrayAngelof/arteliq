@@ -1,6 +1,7 @@
 //! Measured changes in disposable worktrees. The running binary owns the
 //! protocol, reference measurements, hidden checks and selection policy.
 pub mod bench;
+pub mod engine;
 pub mod integrity;
 use crate::{
     config::Config,
@@ -91,3 +92,6 @@ pub fn repository(dir: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?).canonicalize()?)
 }
 pub mod diagnose;
+pub mod research;
+mod stage;
+pub mod store;

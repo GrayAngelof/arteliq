@@ -280,6 +280,67 @@ impl Mounts {
         c
     }
 }
+/// A provider CLI enforces its own write permissions, but may have built-in
+/// file readers outside MCP. Mask hold-out data for that whole process tree.
+/// The wrapper preserves the exact environment allowlist of routing::cli.
+pub(crate) fn mask_fixtures(cfg: &Config, cmd: Command) -> Result<Command> {
+    let paths = strings(&cfg["sandbox"]["hidden"]);
+    if paths.is_empty() {
+        return Ok(cmd);
+    }
+    let b = backend(cfg, true)?;
+    let Some(exe) = b.exe else { return Ok(cmd) };
+    let mut dirs = vec![];
+    for raw in paths {
+        let d = PathBuf::from(raw).canonicalize()?;
+        ensure!(
+            d.is_dir() && d.parent().is_some() && !cfg.home.starts_with(&d),
+            "invalid mask"
+        );
+        if !dirs.iter().any(|p: &PathBuf| d.starts_with(p)) {
+            dirs.retain(|p| !p.starts_with(&d));
+            dirs.push(d);
+        }
+    }
+    let mut wrapped = Command::new(exe);
+    if b.kind == "bwrap" {
+        wrapped.args([
+            "--die-with-parent",
+            "--unshare-pid",
+            "--bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+        ]);
+        for p in dirs {
+            wrapped.arg("--tmpfs").arg(&p).arg("--remount-ro").arg(&p);
+        }
+        wrapped.arg("--");
+    } else {
+        let mut profile = String::from("(version 1)(allow default)");
+        for p in dirs {
+            profile.push_str(&format!(
+                "(deny file-read* file-write* (subpath {}))",
+                json!(p)
+            ))
+        }
+        wrapped.arg("-p").arg(profile);
+    }
+    wrapped
+        .arg(cmd.get_program())
+        .args(cmd.get_args())
+        .env_clear();
+    if let Some(path) = cmd.get_current_dir() {
+        wrapped.current_dir(path);
+    }
+    for (key, val) in cmd.get_envs() {
+        if let Some(s) = val {
+            wrapped.env(key, s);
+        }
+    }
+    Ok(wrapped)
+}
 pub fn prepare(
     cfg: &Config,
     root: Option<&Path>,

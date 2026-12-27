@@ -64,7 +64,7 @@ impl Launch {
         } else if !session.is_empty() {
             cmd.args(["--resume", session]);
         }
-        Ok(cmd)
+        crate::sandbox::mask_fixtures(cfg, cmd)
     }
     fn codex_args(
         &self,

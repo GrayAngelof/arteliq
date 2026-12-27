@@ -1,4 +1,5 @@
 mod evolve;
+mod experiment;
 use super::{Config, Json, Result, interrupts, print_json};
 use anyhow::Context;
 use arteliq::{

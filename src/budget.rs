@@ -97,6 +97,14 @@ impl Budget {
             hours <= 0.0 || now() - m["created_at"].as_f64().unwrap_or_default() < hours * 3600.0,
             "time budget {hours}h exhausted"
         );
+        if let Some(dollars) = p.config["budgets"]["max_cost_usd"].as_f64() {
+            ensure!(
+                dollars.is_finite()
+                    && dollars > 0.0
+                    && m["usage"]["cost_usd"].as_f64().unwrap_or(0.) < dollars,
+                "reported cost budget exhausted"
+            );
+        }
         let limit = p.config.budget("max_total_tokens");
         if limit == 0 {
             return Ok(None);

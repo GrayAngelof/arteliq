@@ -84,6 +84,13 @@ impl Policy {
         }
         primary.context("no comparable resource measurements")
     }
+    pub(super) fn compare_resources(&self, cmp: &Json, adopt: bool) -> Result<(&'static str, f64)> {
+        for pair in array(&cmp["resource_pairs"]) {
+            self.resources(&pair[1], &pair[2], adopt)
+                .with_context(|| string(&pair[0]).to_owned())?;
+        }
+        self.resources(&cmp["base"], &cmp["candidate"], adopt)
+    }
     fn consider(&self, cmp: &Json, tests: &Json, adopt: bool) -> Result<(f64, String)> {
         ensure!(
             tests["ok"] == true,
@@ -96,11 +103,7 @@ impl Policy {
         );
         let failed = strings(&cmp["regressed"]);
         ensure!(failed.is_empty(), "regressed tasks: {}", failed.join(", "));
-        for pair in array(&cmp["resource_pairs"]) {
-            self.resources(&pair[1], &pair[2], adopt)
-                .with_context(|| string(&pair[0]).to_owned())?;
-        }
-        let (unit, ratio) = self.resources(&cmp["base"], &cmp["candidate"], adopt)?;
+        let (unit, ratio) = self.compare_resources(cmp, adopt)?;
         let d = &cmp["delta"];
         let (pass, partial) = (
             d["pass_rate"].as_f64().context("missing pass rate")?,

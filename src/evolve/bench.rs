@@ -119,33 +119,23 @@ impl Program {
         let exe = format!("arteliq{}", std::env::consts::EXE_SUFFIX);
         let binary = tmp.path().join(&exe);
         let commit = git(&code, &["rev-parse", "HEAD"]).unwrap_or_default();
-        let mut metadata = Command::new("cargo");
-        metadata.current_dir(&code).args([
-            "metadata",
-            "--locked",
-            "--format-version=1",
-            "--no-deps",
-        ]);
-        let result = process::capture(
-            &mut metadata,
-            None,
-            Duration::from_secs(120),
-            stop,
-            4_000_000,
-        )?
-        .checked()?;
-        let info: Json = serde_json::from_str(&result)?;
-        let target = PathBuf::from(
-            info["target_directory"]
-                .as_str()
-                .context("no cargo target")?,
-        );
+        // Reuse dependencies across temporary worktrees, with the measured
+        // executable copied out under the lock before the next checkout builds.
+        let target = stage.canonicalize()?.join("cargo-target");
         fs::create_dir_all(&target)?;
         // A shared target directory must not swap the binary under a concurrent measurement.
         let _lock = lock(&target.join(".arteliq-measure.lock"))?;
         let mut cmd = Command::new("cargo");
         cmd.current_dir(&code)
-            .args(["build", "--release", "--locked", "--bin", "arteliq"]);
+            .args([
+                "build",
+                "--release",
+                "--locked",
+                "--bin",
+                "arteliq",
+                "--target-dir",
+            ])
+            .arg(&target);
         process::capture(&mut cmd, None, Duration::from_secs(3600), stop, 16000)?.checked()?;
         fs::copy(target.join("release").join(exe), &binary)?;
         let hash = workspace::digest(&binary)?;
@@ -312,6 +302,16 @@ impl Suite<'_> {
         Ok(c)
     }
     pub fn run(&self, program: &Program, out: &Path, label: &str) -> Result<Json> {
+        self.run_metered(program, out, label, || Ok(None), |_, _| Ok(()))
+    }
+    pub(super) fn run_metered(
+        &self,
+        program: &Program,
+        out: &Path,
+        label: &str,
+        before: impl Fn() -> Result<Option<f64>> + Sync,
+        after: impl Fn(&str, &Json) -> Result<()> + Sync,
+    ) -> Result<Json> {
         ensure!(
             (1..=1000).contains(&self.repeats) && !self.tasks.is_empty(),
             "invalid repetition count or empty suite"
@@ -343,10 +343,19 @@ impl Suite<'_> {
             private_dir(&iter)?;
             let home = beneath(&iter, task.id())?;
             fs::create_dir(&home)?;
-            let mut row = self.measure(&cfg, program, task, &home)?;
+            let scoped;
+            let trial = if let Some(left) = before()? {
+                scoped =
+                    cfg.override_with(json!({"budgets":{"max_cost_usd":left,"max_parallel":1}}));
+                &scoped
+            } else {
+                &cfg
+            };
+            let mut row = self.measure(trial, program, task, &home)?;
             row["task_hash"] = json!(task.hash);
             row["repeat"] = json!(n);
             write_json(&home.join("measurement.json"), &row)?;
+            after(&format!("{label}/r{n}/{}", task.id()), &row)?;
             Ok(row)
         })?;
         for task in self.tasks {

@@ -96,6 +96,7 @@ impl Server {
             .build()?;
         let runner = self.app.runner.clone();
         crate::telegram::background(&runner);
+        let recovery = crate::evolve::engine::background(&runner);
         let stop = runner.shutdown.clone();
         let app = self.app.clone();
         let checking = runner.clone();
@@ -117,6 +118,9 @@ impl Server {
         app.codex.cancel();
         app.claude.cancel();
         runner.close();
+        if let Some(worker) = recovery {
+            let _ = worker.join();
+        }
         runtime.shutdown_timeout(Duration::from_secs(5));
         result?;
         if let Some(exe) = runner.updater.restart() {
