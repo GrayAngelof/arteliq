@@ -21,12 +21,13 @@ fn quote(s: &str) -> Result<String> {
     out.push('"');
     Ok(out.replace('\\', "\\\\"))
 }
-pub fn linux(exe: &Path, icon: &Path, port: u16) -> Result<String> {
+pub fn linux(exe: &Path, icon: &Path, port: u16, profile: &Path) -> Result<String> {
+    let home = quote(profile.to_str().context("Invalid profile name")?)?;
     let exe = quote(exe.to_str().context("Invalid executable name")?)?;
     let icon = icon.to_str().context("Invalid icon name")?;
     ensure!(!icon.contains(['\r', '\n']), "Invalid icon name");
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Arteliq\nComment=Панель управления проектами и агентами\nExec={exe} app --port {port}\nIcon={icon}\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=Arteliq\nStartupNotify=false\n"
+        "[Desktop Entry]\nType=Application\nName=Arteliq\nComment=Панель управления проектами и агентами\nExec={exe} app --port {port} --home {home}\nIcon={icon}\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=Arteliq\nStartupNotify=false\n"
     ))
 }
 fn icon_win() -> Vec<u8> {
@@ -44,7 +45,7 @@ fn icon_mac() -> Vec<u8> {
     data.extend(LARGE);
     data
 }
-fn lnk(exe: &Path, icon: &Path, port: u16) -> Result<Vec<u8>> {
+pub(super) fn lnk(exe: &Path, icon: &Path, args: String) -> Result<Vec<u8>> {
     // LinkFlags: HasRelativePath, HasWorkingDir, HasArguments, HasIconLocation, IsUnicode.
     let mut data = vec![
         0x4c, 0, 0, 0, 1, 0x14, 2, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46,
@@ -59,7 +60,7 @@ fn lnk(exe: &Path, icon: &Path, port: u16) -> Result<Vec<u8>> {
             .context("Invalid directory")?
             .to_string_lossy()
             .into_owned(),
-        format!("app --port {port}"),
+        args,
         icon.to_string_lossy().into_owned(),
     ] {
         let v = field.encode_utf16().collect::<Vec<_>>();
@@ -82,7 +83,23 @@ fn put(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
     ensure!(!path.is_symlink(), "Refusing to replace symbolic link");
     atomic(path, data)
 }
-pub fn install(exe: &Path, port: u16, remove: bool) -> Result<PathBuf> {
+pub(super) fn windows_args(profile: &Path, port: u16, background: bool) -> Result<String> {
+    let data = profile.to_str().context("Invalid profile")?;
+    ensure!(
+        !data.contains(['"', '\r', '\n']) && !data.ends_with('\\'),
+        "Invalid profile path"
+    );
+    let open = if background { " --no-open" } else { "" };
+    Ok(format!("app --port {port}{open} --home \"{data}\""))
+}
+pub(super) fn xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+pub fn install(exe: &Path, port: u16, remove: bool, profile: &Path) -> Result<PathBuf> {
     let home = home_dir()?;
     let dest = match env::consts::OS {
         "macos" => {
@@ -107,13 +124,17 @@ pub fn install(exe: &Path, port: u16, remove: bool) -> Result<PathBuf> {
                 put(&icon, icon_mac())?;
                 put(
                     &info,
-                    r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+                    format!(
+                        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
 <key>CFBundleName</key><string>Arteliq</string>
 <key>CFBundleExecutable</key><string>arteliq-app</string>
 <key>CFBundleIconFile</key><string>arteliq.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIdentifier</key><string>io.github.misterreds.arteliq</string>
+<key>LSEnvironment</key><dict><key>ARTEL_HOME</key><string>{}</string><key>ARTEL_PORT</key><string>{port}</string></dict>
 </dict></plist>"#,
+                        xml(profile.to_str().context("Invalid profile")?)
+                    ),
                 )?;
                 fs::create_dir_all(command.parent().unwrap())?;
                 delete(&command)?;
@@ -131,7 +152,7 @@ pub fn install(exe: &Path, port: u16, remove: bool) -> Result<PathBuf> {
                 delete(&ico)?
             } else {
                 put(&ico, icon_win())?;
-                put(&link, lnk(exe, &ico, port)?)?
+                put(&link, lnk(exe, &ico, windows_args(profile, port, false)?)?)?
             }
             link
         }
@@ -147,7 +168,7 @@ pub fn install(exe: &Path, port: u16, remove: bool) -> Result<PathBuf> {
                 delete(&icon)?
             } else {
                 put(&icon, LARGE)?;
-                put(&entry, linux(exe, &icon, port)?)?
+                put(&entry, linux(exe, &icon, port, profile)?)?
             }
             entry
         }
@@ -163,12 +184,21 @@ mod tests {
             Path::new("/my app/100%/arteliq"),
             Path::new("/icon.png"),
             8790,
+            Path::new("/user profile"),
         )?;
-        assert!(entry.contains("Exec=\"/my app/100%%/arteliq\" app --port 8790\n"));
+        assert!(
+            entry.contains(
+                "Exec=\"/my app/100%%/arteliq\" app --port 8790 --home \"/user profile\"\n"
+            )
+        );
         assert!(quote("/my/\npath").is_err());
         assert_eq!(&icon_win()[22..], SMALL);
         assert_eq!(&icon_mac()[16..], LARGE);
-        let link = lnk(Path::new("/app/arteliq.exe"), Path::new("/ico"), 8790)?;
+        let link = lnk(
+            Path::new("/app/arteliq.exe"),
+            Path::new("/ico"),
+            windows_args(Path::new("/profile"), 8790, false)?,
+        )?;
         assert_eq!(&link[..4], &76u32.to_le_bytes());
         Ok(())
     }

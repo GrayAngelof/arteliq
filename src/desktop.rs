@@ -11,6 +11,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub mod service;
 pub mod shortcut;
 
 #[derive(Debug, PartialEq, Eq)]

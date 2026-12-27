@@ -73,8 +73,23 @@ pub enum Core {
     },
     /// Install this executable for the current user. Projects stay in ARTEL_HOME.
     Install {
-        #[arg(long)]
+        #[arg(long, alias = "dir")]
         bin_dir: Option<PathBuf>,
+        /// Enable a per-user dashboard service on login.
+        #[arg(long)]
+        service: bool,
+        /// Register the service for the next login only.
+        #[arg(long, conflicts_with = "open")]
+        no_start: bool,
+        /// Launch the installed dashboard in a browser.
+        #[arg(long)]
+        open: bool,
+        /// Also install the external Codex CLI.
+        #[arg(long)]
+        with_codex: bool,
+        /// Also install the external Claude Code CLI.
+        #[arg(long)]
+        with_claude: bool,
         #[arg(long)]
         port: Option<u16>,
         #[arg(long)]
@@ -456,18 +471,44 @@ impl Core {
                 print_json(&info)?;
             }
             Self::Install {
+                service,
+                no_start,
+                open,
+                with_codex,
+                with_claude,
                 bin_dir,
                 port,
                 shortcut,
                 force,
             } => {
-                print_json(&arteliq::update::install(
-                    &cfg,
-                    bin_dir.as_deref(),
-                    port,
-                    shortcut,
-                    force,
-                )?)?;
+                let mut info =
+                    arteliq::update::install(&cfg, bin_dir.as_deref(), port, shortcut, force)?;
+                let exe = std::path::Path::new(string(&info["path"])).to_owned();
+                let port = port.unwrap_or_else(|| cfg.port());
+                for (request, name) in [(with_codex, "codex"), (with_claude, "claude")] {
+                    if request {
+                        info[name] =
+                            arteliq::providers::install(&cfg, name, &|msg| eprintln!("{msg}"))?;
+                    }
+                }
+                if service {
+                    info["service"] = json!(arteliq::desktop::service::register(
+                        &cfg, &exe, port, !no_start
+                    )?);
+                }
+                if open {
+                    let mut cmd = std::process::Command::new(&exe);
+                    cmd.env("ARTEL_HOME", &cfg.home)
+                        .args(["app", "--port", &port.to_string()]);
+                    if let Some(path) = config {
+                        cmd.arg("--config").arg(path);
+                    }
+                    if service {
+                        cmd.arg("--no-start");
+                    }
+                    arteliq::process::run(&mut cmd, 30)?.checked()?;
+                }
+                print_json(&info)?;
             }
             Self::Update { check, rollback } => {
                 use arteliq::update::{self, Action};
@@ -522,6 +563,7 @@ impl Core {
                         &std::env::current_exe()?,
                         port,
                         remove_shortcut,
+                        &cfg.home,
                     )?;
                     if as_json {
                         print_json(&json!({"path":path,"removed":remove_shortcut}))?

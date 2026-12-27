@@ -13,6 +13,9 @@ use std::{
 #[derive(Parser)]
 #[command(name = "arteliq", version, about = "Local multi-agent project runner")]
 struct Cli {
+    /// Use this data directory instead of ARTEL_HOME or ~/.artel.
+    #[arg(long, global = true)]
+    home: Option<PathBuf>,
     /// Additional YAML configuration layered over ~/.artel/artel.yaml.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
@@ -51,7 +54,13 @@ fn interrupts() -> Result<Stop> {
     Ok(signal)
 }
 fn start(cli: Cli) -> Result<u8> {
-    let config = || Config::load(cli.config.as_deref());
+    let config = || match cli.home.as_ref() {
+        None => Config::load(cli.config.as_deref()),
+        Some(path) => {
+            arteliq::util::private_dir(path)?;
+            Config::at(path.canonicalize()?, cli.config.as_deref())
+        }
+    };
     match cli.command {
         Command::Mcp { connection } => mcp::proxy(&connection)?,
         Command::Policy { root } => {

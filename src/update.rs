@@ -108,9 +108,41 @@ fn replace(source: &Path, dest: &Path) -> Result<()> {
     }
     download::place(source, dest)
 }
+/// Keep the short command across upgrades without taking over another program.
+#[cfg(unix)]
+fn alias(dest: &Path, _old: &Json) -> Result<PathBuf> {
+    let link = dest.with_file_name("artel");
+    if !link.try_exists()? && !link.is_symlink() {
+        std::os::unix::fs::symlink(file_name(), &link)?;
+    }
+    ensure!(
+        link.is_symlink() && fs::read_link(&link)? == Path::new(&file_name()),
+        "The artel command is owned by another installation"
+    );
+    Ok(link)
+}
+#[cfg(windows)]
+fn alias(dest: &Path, old: &Json) -> Result<PathBuf> {
+    let link = dest.with_file_name("artel.exe");
+    ensure!(!link.is_symlink(), "Existing artel link left unchanged");
+    if link.try_exists()? {
+        ensure!(
+            old["path"] == json!(dest)
+                && old["alias"] == json!(link)
+                && old["sha256"] == digest(&link)?,
+            "The artel command is owned by another installation"
+        );
+        replace(dest, &link)?;
+    } else {
+        // Hard links need no extra privileges and follow the initial install.
+        fs::hard_link(dest, &link)?;
+    }
+    Ok(link)
+}
 fn publish(c: &Config, src: &Path, dest: &Path, v: &str, previous: Json) -> Result<Json> {
     let hash = digest(src)?;
-    let installed = json!({"path":dest,"version":v,"target":target()?,"sha256":hash,"at":now(),"previous":previous});
+    let old = read_json(&manifest(c)).unwrap_or_default();
+    let mut installed = json!({"path":dest,"version":v,"target":target()?,"sha256":hash,"at":now(),"previous":previous});
     if src != dest {
         replace(src, dest)?;
     }
@@ -119,6 +151,10 @@ fn publish(c: &Config, src: &Path, dest: &Path, v: &str, previous: Json) -> Resu
             digest(dest)? == hash,
             "Installed binary failed verification"
         );
+        match alias(dest, &old) {
+            Ok(path) => installed["alias"] = json!(path),
+            Err(e) => installed["alias_warning"] = json!(e.to_string()),
+        }
         write_json(&manifest(c), &installed)
     })();
     if let Err(error) = result {
@@ -176,7 +212,8 @@ pub fn install(
         info["shortcut"] = json!(desktop::shortcut::install(
             &dest,
             port.unwrap_or_else(|| c.port()),
-            false
+            false,
+            &c.home
         )?);
     }
     info["ok"] = json!(true);
@@ -377,6 +414,17 @@ impl Updater {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn short_command_never_replaces_an_unknown_file() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let exe = d.path().join(file_name());
+        fs::write(&exe, b"native")?;
+        let short = d.path().join(format!("artel{EXE_SUFFIX}"));
+        fs::write(&short, b"unrelated")?;
+        assert!(alias(&exe, &Json::Null).is_err());
+        assert_eq!(fs::read(&short)?, b"unrelated");
+        Ok(())
+    }
     use super::*;
     #[test]
     fn versions_and_asset_names_are_strict() -> Result<()> {

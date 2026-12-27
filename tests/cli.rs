@@ -125,6 +125,12 @@ fn clean_native_install_keeps_existing_data_and_rollback_refuses_tampering() -> 
     )?;
     let installed = read(&home, &args, 0)?;
     assert_eq!(installed["sha256"], digest(&file)?);
+    let alias = Path::new(string(&installed["alias"]));
+    assert_eq!(
+        alias.file_name().unwrap().to_string_lossy(),
+        format!("artel{}", std::env::consts::EXE_SUFFIX)
+    );
+    assert_eq!(digest(alias)?, digest(&file)?);
     let backup = Path::new(string(&installed["previous"]["path"]));
     assert_eq!(fs::read(backup)?, b"unmanaged");
     fs::write(backup, b"modified")?;
