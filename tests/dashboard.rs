@@ -276,3 +276,6 @@ fn preview_requires_exact_confirmation_and_stops_with_dashboard() -> Result<()> 
     assert!(client.get(url).send().is_err());
     Ok(())
 }
+#[cfg(unix)]
+#[path = "dashboard/browser.rs"]
+mod browser;

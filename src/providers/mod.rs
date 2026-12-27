@@ -97,7 +97,7 @@ pub fn route_patch(c: &Config, data: &Json) -> Result<Json> {
                 matches!(
                     s,
                     "" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-                ),
+                ) || (rt == "codex" && s == "ultra"),
                 "Invalid reasoning effort"
             );
             let key = if rt == "codex" {
@@ -202,6 +202,20 @@ mod tests {
         assert_eq!(saved["codex"]["reasoning_effort"], "medium");
         assert_eq!(saved["runtime_by_role"], json!({"reviewer":"native"}));
         assert!(route_patch(&saved, &json!({"runtime":"wrong"})).is_err());
+        Ok(())
+    }
+    #[test]
+    fn codex_extended_effort_and_independent_defaults() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let c = Config::at(tmp.path().to_owned(), None)?;
+        let patch = route_patch(&c, &json!({"efforts":{"codex":"ultra"}}))?;
+        assert_eq!(patch["codex"]["reasoning_effort"], "ultra");
+        assert!(patch.get("claude_code").is_none());
+        for bad in [json!({"codex":"unbounded"}), json!({"claude_code":"ultra"})] {
+            assert!(route_patch(&c, &json!({"efforts":bad})).is_err())
+        }
+        let remote = c.override_with(json!({"embeddings":{"model":"remote-1"}}));
+        assert_eq!(embeddings::status(&remote)["http_model"], "remote-1");
         Ok(())
     }
     #[test]

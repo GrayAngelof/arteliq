@@ -10,8 +10,15 @@ use include_dir::{Dir, include_dir};
 use serde_json::json;
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui");
 fn asset(path: &str) -> Result<Response> {
-    let Some(f) = UI.get_file(path) else {
-        return Ok(fail(404, "Not found"));
+    let bytes: &'static [u8] = match path {
+        "static/dashboard.js" => include_bytes!(concat!(env!("OUT_DIR"), "/dashboard.js")),
+        "static/dashboard_bg.wasm" => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/dashboard_bg.wasm"))
+        }
+        _ => match UI.get_file(path) {
+            Some(f) => f.contents(),
+            None => return Ok(fail(404, "Not found")),
+        },
     };
     let ty = match path.rsplit('.').next().unwrap_or_default() {
         "js" => "text/javascript; charset=utf-8",
@@ -28,12 +35,14 @@ fn asset(path: &str) -> Result<Response> {
     } else {
         "no-cache"
     };
-    let bytes = f.contents();
     let mut b = Response::builder()
         .header(header::CONTENT_TYPE, ty)
         .header(header::CACHE_CONTROL, stale)
         .header("x-frame-options", "DENY")
         .header(header::CONTENT_LENGTH, bytes.len());
+    if path.ends_with(".html") {
+        b=b.header("content-security-policy","default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    }
     if path == "static/sw.js" {
         b = b.header("service-worker-allowed", "/");
     }
@@ -228,7 +237,10 @@ pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
             } else {
                 Action::Rollback
             };
-            let v = runner.updater.apply(&cfg, action)?;
+            // Pin the exact release shown in the confirmation dialog. The latest
+            // tag may move between the check and the download.
+            let expected = data["expected"].as_str().filter(|tag| !tag.is_empty());
+            let v = runner.updater.apply_version(&cfg, action, expected)?;
             Ok(ok(v))
         }
         ["api", "telegram", "pair"] => {

@@ -52,21 +52,6 @@ code{font-family:var(--mono);font-size:12.5px;white-space:nowrap}
   <div class="err" id="err" role="alert"></div>
   <div class="hint">Вход запоминается на этом устройстве на <span id="days">30</span> дн.</div>
 </form>
-<script>
-const $=s=>document.querySelector(s);
-fetch('/api/auth/status').then(r=>r.json()).then(s=>{
-  if(s.insecure&&location.protocol!=='https:'&&!/^(localhost|127\.|\[::1\])/.test(location.hostname))$("#warn").style.display="block";if(s.session_days)$("#days").textContent=s.session_days}).catch(()=>{});
-$('#f').onsubmit=async e=>{e.preventDefault();const t=$('#token').value.trim();if(!t)return;
-  $('#go').disabled=true;$('#err').textContent='';
-  try{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({token:t}),credentials:'same-origin'});
-    if(r.ok){location.replace('/');return}
-    const j=await r.json().catch(()=>({}));
-    $('#err').textContent=r.status===429?`Слишком много неудачных попыток. Попробуйте через ${Math.ceil((j.retry_after||600)/60)} мин.`
-      :r.status===401?'Неверный токен.':'Не удалось войти: '+(j.error||r.status);
-  }catch(err){$('#err').textContent='Сервер недоступен.'}
-  $('#go').disabled=false;$('#token').select()};
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-</script>
+<script type="module" src="/static/boot.js"></script>
 </body>
 </html>

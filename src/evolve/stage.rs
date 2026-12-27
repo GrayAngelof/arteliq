@@ -16,9 +16,11 @@ fn allowed(path: &Path) -> bool {
     {
         return false;
     }
-    ["src", "data", "ui", "crates", "tests", "examples", "docs"]
-        .iter()
-        .any(|root| path.starts_with(root))
+    [
+        "src", "data", "ui", "crates", "tests", "examples", "docs", "browser",
+    ]
+    .iter()
+    .any(|root| path.starts_with(root))
         || matches!(
             path.to_str(),
             Some(

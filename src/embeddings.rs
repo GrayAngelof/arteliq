@@ -149,7 +149,7 @@ pub fn status(c: &Config) -> Json {
         .ok()
         .and_then(|m| m.get(&id(c)).map(|e| e.1.clone()))
         .unwrap_or_default();
-    json!({"backend":cfg["backend"],"active":backend(c),"installed":installed(c),"model":MODEL,"quant":quant(c),"dim":cfg["dim"],"url":string(&cfg["url"]),
+    json!({"backend":cfg["backend"],"active":backend(c),"installed":installed(c),"model":MODEL,"http_model":string(&cfg["model"]),"quant":quant(c),"dim":cfg["dim"],"url":string(&cfg["url"]),
         "running":running,"server":binary(c).unwrap_or_default(),"model_file":model_path(c),"error":error})
 }
 fn normalize(mut v: Vec<f32>, dim: usize) -> Result<Vec<f32>> {

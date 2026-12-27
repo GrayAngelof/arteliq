@@ -60,3 +60,5 @@ incremental = false
 [profile.release]
 strip = true
 lto = "thin"
+[build-dependencies]
+wasm-bindgen-cli-support = "=0.2.131"
