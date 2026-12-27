@@ -458,6 +458,39 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("evals/tasks")
     }
     #[test]
+    fn strategy_fixtures_exercise_both_routes() -> Result<()> {
+        use crate::{adaptive, project::Create};
+        let t = tempfile::tempdir()?;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/strategies");
+        let cfg = Config::at(t.path().to_owned(), None)?;
+        let tasks = load(&dir, &["rounding".into(), "ticket-import".into()])?;
+        assert_eq!(tasks.len(), 2);
+        for task in tasks {
+            let seed = task.seed()?.unwrap();
+            let mut p = Project::create(
+                &cfg,
+                string(&task.spec["goal"]),
+                Create {
+                    name: Some(task.id()),
+                    seed: Some(&seed),
+                    ..Default::default()
+                },
+            )?;
+            assert!(adaptive::select(&p).is_none());
+            p.config = p.config.override_with(json!({"roles":{"adaptive":true}}));
+            let contract = adaptive::select(&p);
+            if task.id() == "rounding" {
+                let edit = contract.expect("rounding must exercise the single-worker route");
+                assert_eq!(edit["target"], "amounts.rs");
+                assert_eq!(edit["check"], "cargo test --locked");
+                assert!(!adaptive::exact(&p.shared, &edit));
+            } else {
+                assert!(contract.is_none(), "multi-file work must use the full team");
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn inputs_and_hidden_digests_are_checked() -> Result<()> {
         let t = tempfile::tempdir()?;
         let dir = t.path().join("bug");

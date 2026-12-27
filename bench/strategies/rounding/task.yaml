@@ -1,9 +1,8 @@
 id: rounding
 kind: bugfix
 goal: |-
-  Fix rounding of decimal ties away from zero in amounts.rs. Keep exact i64
-  hundredths for both signs and for large inputs. Do not introduce dependencies.
-  Check: rustc --edition=2024 --test amounts.rs -o check && ./check
+  Fix decimal ties to round away from zero for both signs, preserving exact i64 hundredths even for large inputs without dependencies in amounts.rs
+  Check: cargo test --locked
 seed: seed
 timeout_s: 600
 hidden:
