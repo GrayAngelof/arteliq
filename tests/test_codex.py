@@ -479,7 +479,8 @@ def test_loopback_probe_inside_fake_sandbox(env):
     assert codex.loopback_capability(cc, cfg) == "available"
 
 
-def test_loopback_command_fits_a_windows_shim_and_cleans_up(monkeypatch):
+@pytest.mark.parametrize("network", [False, True])
+def test_loopback_command_fits_a_windows_shim_and_cleans_up(monkeypatch, network):
     from artel.adapters.agent import codex_support
 
     directories = []
@@ -487,16 +488,49 @@ def test_loopback_command_fits_a_windows_shim_and_cleans_up(monkeypatch):
     def run(args, **kwargs):
         directory = Path(kwargs["cwd"])
         directories.append(directory)
+        flags = ["-c", 'sandbox_mode="workspace-write"']
+        if network:
+            flags += ["-c", "sandbox_workspace_write.network_access=true"]
+        assert args[:args.index("--")] == ["codex.cmd", "sandbox", *flags]
         assert args[args.index("--") + 1:] == [sys.executable, "-I", "-S", "probe.py"]
         assert not any("\n" in arg or "\r" in arg for arg in args)
-        assert (directory / "probe.py").read_text(encoding="utf-8") == codex_support._LOOPBACK
+        assert kwargs["env"] == {"PROBE": "worker"} and kwargs["timeout"] == 5
+        assert kwargs["capture_output"] and kwargs["text"]
+        assert (kwargs["encoding"], kwargs["errors"]) == ("utf-8", "replace")
+        assert (directory / "probe.py").read_bytes() == codex_support._LOOPBACK.encode("utf-8")
         raise subprocess.TimeoutExpired("sandbox", 5)
 
     monkeypatch.setattr(codex_support.subprocess, "run", run)
     with pytest.raises(subprocess.TimeoutExpired):
-        codex_support._sandbox_command("codex.cmd", [sys.executable, "-I", "-S"], False, {}, 5,
+        codex_support._sandbox_command("codex.cmd", [sys.executable, "-I", "-S"], network, {"PROBE": "worker"}, 5,
                                        script=codex_support._LOOPBACK)
     assert len(directories) == 1 and not directories[0].exists()
+
+
+def test_loopback_probe_uses_worker_environment_and_network_default(env, monkeypatch):
+    from artel.adapters.agent import codex, codex_support
+
+    cfg, _, tmp = env
+    worker_home = tmp / "probe-home"
+    cc = {**codex.settings(cfg), "home": str(worker_home)}
+    cc.pop("network", None)
+    monkeypatch.setenv("ARTEL_TEST_PARENT_ONLY", "private")
+    calls = []
+
+    def probe(binary, command, network, env, timeout, *, script):
+        assert network is True and timeout == 5
+        assert env["CODEX_HOME"] == str(worker_home)
+        assert env["FAKE_CODEX_LOG"] == str(tmp / "calls.jsonl")
+        assert "ARTEL_TEST_PARENT_ONLY" not in env
+        calls.append(binary)
+        return subprocess.CompletedProcess([], 1, "loopback-ok")
+
+    monkeypatch.setattr(codex_support, "_sandbox_command", probe)
+    for overrides in ({"sandbox": "read-only"}, {"extra_args": ["-c", "x=1"]}):
+        assert codex.loopback_capability({**cc, **overrides}, cfg) == "unknown"
+    assert not calls
+    assert codex.loopback_capability(cc, cfg) == "unknown"
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("marker,want", [("loopback-denied", "denied"), ("unrelated", "unknown"),

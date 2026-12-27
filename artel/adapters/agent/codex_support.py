@@ -88,7 +88,7 @@ def _sandbox_command(binary, command, network, env, timeout, *, script: str | No
     with tempfile.TemporaryDirectory() as tmp:
         if script is not None:
             # Windows npm shims run through cmd.exe, which splits multiline -c arguments.
-            Path(tmp, "probe.py").write_text(script, encoding="utf-8")
+            Path(tmp, "probe.py").write_bytes(script.encode())
             command = [*command, "probe.py"]
         return subprocess.run([binary, "sandbox", *cfg, "--", *command], cwd=tmp, capture_output=True,
                               text=True, timeout=timeout, env=env, encoding="utf-8", errors="replace")
