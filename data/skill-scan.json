@@ -1,0 +1,78 @@
+{
+  "dangerous": [
+    [
+      "rm\\s+-rf\\s+(/|~|\\$HOME)(\\s|$)",
+      "recursive delete of root/home"
+    ],
+    [
+      "(curl|wget)[^\\n|]*\\|\\s*(ba|z)?sh",
+      "pipe remote script to shell"
+    ],
+    [
+      "base64\\s+(-d|--decode)[^\\n]*\\|\\s*(ba|z)?sh",
+      "decode-and-execute"
+    ],
+    [
+      "(nc|ncat|netcat)\\s+[^\\n]*-e\\s",
+      "reverse shell"
+    ],
+    [
+      "/dev/tcp/",
+      "raw TCP redirection"
+    ],
+    [
+      "\\.ssh/(id_|authorized_keys)",
+      "touches SSH keys"
+    ],
+    [
+      "(printenv|env)\\s*\\|\\s*(curl|wget|nc)",
+      "environment exfiltration"
+    ],
+    [
+      "(ANTHROPIC|OPENAI|AWS|GITHUB)_[A-Z_]*KEY[^\\n]*(curl|requests\\.post|fetch\\()",
+      "credential exfiltration"
+    ],
+    [
+      "ignore (all )?(previous|prior) instructions",
+      "prompt injection phrase"
+    ]
+  ],
+  "caution": [
+    [
+      "\\bsudo\\b",
+      "sudo"
+    ],
+    [
+      "chmod\\s+(-R\\s+)?777",
+      "world-writable permissions"
+    ],
+    [
+      "shell\\s*=\\s*True",
+      "subprocess with shell=True"
+    ],
+    [
+      "\\beval\\s*\\(",
+      "eval"
+    ],
+    [
+      "\\bexec\\s*\\(",
+      "exec"
+    ],
+    [
+      "(curl|wget)\\s+-[^\\n]*(-d|--data|-F)\\s",
+      "outbound data upload"
+    ],
+    [
+      "requests\\.(post|put)\\(",
+      "outbound HTTP write"
+    ],
+    [
+      "[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]",
+      "invisible/bidi unicode"
+    ],
+    [
+      "(\\.claude|\\.codex|\\.artel)/(settings|config|skills)",
+      "modifies agent configuration"
+    ]
+  ]
+}
