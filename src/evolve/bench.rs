@@ -4,6 +4,7 @@ use super::*;
 use crate::{events::redact, project::Project, routing, workspace};
 use tempfile::{NamedTempFile, TempDir};
 mod checks;
+pub mod strategies;
 #[derive(Clone, Debug)]
 pub struct Task {
     pub dir: PathBuf,

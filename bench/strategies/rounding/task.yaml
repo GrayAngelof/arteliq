@@ -1,9 +1,10 @@
 id: rounding
 kind: bugfix
 goal: |-
-  Fix rounding of ties away from zero in amounts.py
-  Check: python -m pytest -q
+  Fix rounding of decimal ties away from zero in amounts.rs. Keep exact i64
+  hundredths for both signs and for large inputs. Do not introduce dependencies.
+  Check: rustc --edition=2024 --test amounts.rs -o check && ./check
 seed: seed
 timeout_s: 600
 hidden:
-  - python -m unittest discover -s .artel_eval -p test_hidden.py
+  - rust_test: money.rs

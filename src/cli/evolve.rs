@@ -96,6 +96,25 @@ pub enum Research {
         #[arg(long, default_value_t = 1)]
         repeats: usize,
     },
+    /// Preview a rotation of Codex, team and adaptive strategies. --run uses a subscription.
+    CompareStrategies {
+        task: String,
+        #[arg(long, default_value = "bench/strategies")]
+        tasks_dir: PathBuf,
+        #[arg(long)]
+        model: String,
+        #[arg(long, default_value = "medium")]
+        effort: String,
+        /// Scoring ceiling for input (excluding cache reads) plus output.
+        #[arg(long)]
+        tokens: u64,
+        #[arg(long, default_value_t = 1)]
+        repeats: usize,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, requires = "out")]
+        run: bool,
+    },
     /// Validate and compare two saved suite.json reports without invoking models.
     Compare {
         baseline: PathBuf,
@@ -188,6 +207,35 @@ impl Research {
                 if health.is_some_and(|h| h["ok"] != true) {
                     return Ok(1);
                 }
+            }
+            Self::CompareStrategies {
+                task,
+                tasks_dir,
+                model,
+                effort,
+                tokens,
+                repeats,
+                out,
+                run,
+            } => {
+                let tasks = bench::load(&tasks_dir, &[task])?;
+                let cmp = bench::strategies::Comparison {
+                    task: &tasks[0],
+                    model: &model,
+                    effort: &effort,
+                    tokens,
+                    repeats,
+                };
+                let report = if run {
+                    cmp.execute(
+                        &cfg,
+                        out.as_deref().context("--out required")?,
+                        &interrupts()?,
+                    )?
+                } else {
+                    cmp.preview()?
+                };
+                print_json(&report)?
             }
             Self::Compare {
                 baseline,

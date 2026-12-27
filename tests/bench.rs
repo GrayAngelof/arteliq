@@ -65,3 +65,47 @@ fn bench_cli_runs_its_target_and_comparison_detects_changes() -> Result<()> {
     assert!(!compare(file.to_str().unwrap())?.status.success());
     Ok(())
 }
+#[test]
+fn comparison_previews_are_offline_and_require_explicit_opt_in() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().join("home");
+    let out = dir.path().join("out");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_arteliq"));
+    cmd.env("ARTEL_HOME", &home)
+        .env("PATH", "")
+        .args([
+            "compare-strategies",
+            "ticket-import",
+            "--model",
+            "demo",
+            "--tokens",
+            "2100",
+            "--repeats",
+            "2",
+            "--out",
+        ])
+        .arg(&out);
+    let response = cmd.output()?;
+    assert!(
+        response.status.success(),
+        "{}",
+        String::from_utf8_lossy(&response.stderr)
+    );
+    let report: Json = serde_json::from_slice(&response.stdout)?;
+    assert_eq!(report["preview"], true);
+    assert_eq!(
+        report["strategies"],
+        serde_json::json!(["codex", "team", "adaptive"])
+    );
+    assert_eq!(report["repeats"], 2);
+    assert_eq!(report["timeout_s"], 900);
+    assert!(!out.exists());
+    // The explicit mode cannot fall back to anything else when Codex is missing.
+    write_json(
+        &home.join("artel.yaml"),
+        &serde_json::json!({"codex":{"binary":"no-such-client"}}),
+    )?;
+    assert!(!cmd.arg("--run").output()?.status.success());
+    assert!(!out.exists());
+    Ok(())
+}
