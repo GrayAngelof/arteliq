@@ -24,6 +24,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import __version__
 from .manager import human_comment, new_kernel, resume, run_goal
 from .project import Project, ProjectBusy, list_projects, load_config
 from .tz import fmt_ts
@@ -875,6 +876,8 @@ def cmd_update(args) -> int:
             print(f"rolled back {out['from'][:10]} -> {out['to'][:10]}; restart running Arteliq processes")
             return 0
         st = up.status(fetch=True)
+        if st.get("fetch_error"):
+            raise UpdateError(st["reason"])
         if not st.get("available"):
             print(st.get("reason") or "up to date")
             return 0
@@ -1065,6 +1068,7 @@ def main(argv=None) -> int:
     _robust_console()
     argv = sys.argv[1:] if argv is None else argv
     ap = argparse.ArgumentParser(prog="arteliq", description="Arteliq — a self-improving multi-agent harness")
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("--config", help="extra YAML config merged over ~/.artel/artel.yaml")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

@@ -77,3 +77,15 @@ def test_codex_reviewer_resume_after_eof(context):
     assert run.prompt.startswith("prior notice")
     assert "review_verdict" in run.prompt and "task_submit" not in run.prompt
     assert "task_block" not in run.prompt
+
+
+def test_intake_goes_straight_to_the_contract_without_workspace_commands(context):
+    context.role = "intake"
+    specs = [s for s in context.kernel.tools_for("intake") if s.name == "submit_contract"]
+    run = SimpleNamespace(role="intake", project=context.project, ctx=context, state={}, prompt="Fix rounding",
+                          bridge=SimpleNamespace(specs=specs))
+    codex.prepare(run)
+    note = codex.note(run)
+    assert "submit_contract as your first action" in note
+    assert "Do not inspect files" in note and "for shell commands" not in note
+    assert "ONLY way to finish is calling submit_contract" in note

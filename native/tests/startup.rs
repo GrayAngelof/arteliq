@@ -176,3 +176,14 @@ fn configured_port_and_cli_override() {
         assert_eq!(out.stdout, format!("http://127.0.0.1:{port}/\n").as_bytes());
     }
 }
+
+#[test]
+fn version_is_available_without_python() {
+    let h = Home::new("version");
+    let out = h.cmd().arg("--version").output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        out.stdout,
+        concat!("arteliq ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    );
+}

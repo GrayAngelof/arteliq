@@ -99,6 +99,26 @@ def dashboard(artel: str, port: int, logs: Path, timeout: float) -> bool:
     return ok
 
 
+def native_linux(artel: str) -> None:
+    """Test the CLI users actually launch, in addition to the original artel compatibility alias."""
+    import pwd
+
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    env = child_env()
+    env.setdefault("RUSTUP_HOME", str(home / ".rustup"))
+    native = Path(__file__).resolve().parents[1] / "native"
+    launcher = Path(artel).with_name("arteliq")
+    interpreter = Path(artel).resolve().with_name("python")
+    extension = launcher.resolve().with_name("arteliq_core.so")
+    if not extension.is_file() or not launcher.samefile(interpreter.with_name("arteliq-fast")):
+        raise RuntimeError("Linux installer did not activate the native launcher and extension")
+    say("Rust core and launcher tests, detector parity, installed loopback dashboard")
+    for flags in (["--manifest-path", "core/Cargo.toml"], ["--features", "core-extension"]):
+        subprocess.run(["cargo", "test", "--locked", *flags], cwd=native, env=env, check=True)
+    for test, target in (("parity", extension), ("bridge", launcher)):
+        subprocess.run([interpreter, "-I", native / "tests" / f"{test}.py", target], env=env, check=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--artel", default=os.environ.get("ARTEL_CMD") or shutil.which("artel"))
@@ -114,6 +134,8 @@ def main() -> int:
     logs.mkdir(parents=True, exist_ok=True)
     say(f"artel: {a.artel}; logs: {logs}")
     ok = first_run(a.artel, logs, a.run_timeout) and dashboard(a.artel, a.port, logs, a.timeout)
+    if ok and sys.platform == "linux" and os.environ.get("GITHUB_ACTIONS") == "true":
+        native_linux(a.artel)
     say("OK" if ok else "FAILED")
     return 0 if ok else 1
 

@@ -11,7 +11,7 @@
 # --reinstall (or ARTEL_REINSTALL=1): fresh copy of the app and a fresh virtual environment. Only the app clone and
 # the venv are replaced. The app dir is DELETED only when it is $HOME/.artel/app or $ARTEL_HOME/app and git shows nothing
 # to lose (no changes, ignored files, stash, unpushed commits, extra worktrees; any git error counts as "not sure");
-# in every other case it is MOVED to <dir>.bak-<time>, never deleted. Same for a venv that is not the default one.
+# Linked worktrees block replacement. Other non-disposable paths are MOVED to <dir>.bak-<time>.
 # Empty / "/" / $HOME / ARTEL_HOME itself / a dir holding artel.yaml or projects/ is refused. Config, projects,
 # credentials and everything else in ARTEL_HOME stay. A running background service is stopped and restarted.
 # Replace-after-success: the new clone and the new venv are built in temporary siblings (<dir>.new-PID) and checked
@@ -19,7 +19,7 @@
 # place. If anything fails before that, the old installation is untouched and the temporary directories are removed.
 # The installer never depends on the caller's working directory (it may be the very app dir being replaced).
 
-# Installs only what Arteliq itself needs (git, Python 3.10+, GitHub access for the private repository), clones Arteliq
+# Installs git and Python 3.10+ if needed, uses an existing Rust toolchain on Linux, clones Arteliq
 # into ~/.artel/app as a git clone (so the built-in updater works), creates a virtual environment, puts `artel` on
 # PATH and starts the dashboard. Safe to run again: it updates in place.
 # Agent CLIs (Codex, Claude Code) are NOT installed by default: install them when you need them from the dashboard
@@ -348,6 +348,37 @@ absolute() {  # absolute <path>: relative to the caller's directory as of now; e
   case "$1" in ""|/*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac
 }
 
+native_toolchain() {
+  [ "$OS" = Linux ] && have cargo && have rustc || return 1
+  # rustup proxies can be on PATH while HOME points at an empty installation sandbox.
+  local proxy toolchains
+  if [ -z "${RUSTUP_HOME:-}" ] && ! cargo --version >/dev/null 2>&1; then
+    proxy="$(command -v cargo)"
+    case "$proxy" in
+      */.cargo/bin/cargo)
+        toolchains="${proxy%/.cargo/bin/cargo}/.rustup"
+        if [ -d "$toolchains" ] && [ -O "$toolchains" ]; then export RUSTUP_HOME="$toolchains"; fi ;;
+    esac
+  fi
+  cargo --version >/dev/null 2>&1 && rustc --version 2>/dev/null |
+    awk -F '[ .]' '$1 == "rustc" && ($2 > 1 || ($2 == 1 && $3 >= 85)) { ok=1 } END { exit !ok }'
+}
+
+select_entry() {
+  ENTRY=arteliq
+  case "${ARTEL_NATIVE:-auto}" in
+    auto)
+      if [ "${ARTEL_INSTALL_NODEPS:-}" != 1 ] && native_toolchain; then
+        ENTRY=arteliq-fast
+      elif [ -L "$VENV/bin/arteliq-fast" ]; then
+        die "existing native installation requires Rust 1.85+ and Cargo; set ARTEL_NATIVE=0 to switch to Python"
+      fi ;;
+    1) native_toolchain || die "ARTEL_NATIVE=1 requires Linux, Rust 1.85+ and Cargo"; ENTRY=arteliq-fast ;;
+    0) ;;
+    *) die "ARTEL_NATIVE must be auto, 0 or 1" ;;
+  esac
+}
+
 main() {
 # The caller's directory may be the app being replaced (or be gone): resolve relative inputs first, then leave it.
 DIR="$(absolute "$DIR")" VENV="$(absolute "$VENV")" BIN="$(absolute "$BIN")" ARTEL_HOME_DIR="$(absolute "$ARTEL_HOME_DIR")"
@@ -356,6 +387,7 @@ cd "$HOME" 2>/dev/null || cd /
 # ---------------------------------------------------------------------------------------------------------------
 step "Arteliq installer — $OS"
 if [ "$REMOVE_ROOT" = 1 ]; then root_remove; exit 0; fi
+select_entry
 if [ "$PM" = brew ] && ! have brew; then
   confirm "Homebrew is needed to install dependencies on macOS. Install it?" || die "install Homebrew: https://brew.sh"
   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
@@ -374,7 +406,7 @@ PY="$(find_python || true)"; [ -n "$PY" ] || die "Python 3.10+ is required"
 note "git $(git --version | awk '{print $3}') · $($PY --version)"
 if [ "$PM" = apt ] && ! "$PY" -c 'import venv, ensurepip' 2>/dev/null; then pkg_install python; fi
 
-# GitHub access: the repository is private, and the updater pulls from it later with the same credentials.
+# Check anonymous or already configured access before prompting for a login.
 step "Access to $GH_REPO"
 if [ -d "$REPO" ] || git ls-remote "$REPO" HEAD >/dev/null 2>&1; then
   note "ok"
@@ -423,17 +455,16 @@ else
   "$VBUILD/bin/python" -m pip install --quiet --upgrade pip
   "$VBUILD/bin/python" -m pip install --quiet -e "$SRC[dev]"  # [dev] = pytest: the updater checks a new version before installing it
 fi
-ENTRY=arteliq
-case "${ARTEL_NATIVE:-auto}" in
-  auto) if [ "$OS" = Linux ] && [ "${ARTEL_INSTALL_NODEPS:-}" != 1 ] && have cargo; then ENTRY=arteliq-fast; fi ;;
-  1) [ "$OS" = Linux ] && have cargo || die "ARTEL_NATIVE=1 requires Linux and Cargo"; ENTRY=arteliq-fast ;;
-  0) ;;
-  *) die "ARTEL_NATIVE must be auto, 0 or 1" ;;
-esac
 if [ "$ENTRY" = arteliq-fast ]; then
   step "Building Arteliq native launcher and core"
-  printf '%s\n' "$PORT" > "$VBUILD/bin/arteliq.port"
-  "$VBUILD/bin/python" -I "$SRC/artel/native_install.py" || die "native build failed"
+  if "$VBUILD/bin/python" -I "$SRC/artel/native_install.py"; then
+    printf '%s\n' "$PORT" > "$VBUILD/bin/arteliq.port"
+  elif [ "${ARTEL_NATIVE:-auto}" = auto ] && [ ! -L "$VENV/bin/arteliq-fast" ]; then
+    note "Rust build unavailable; using the Python CLI. Retry with ARTEL_NATIVE=1 to require Rust."
+    ENTRY=arteliq
+  else
+    die "native build failed"
+  fi
 fi
 [ "$REINSTALL" != 1 ] || reinstall_commit
 root_setup

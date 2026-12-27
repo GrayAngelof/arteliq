@@ -80,16 +80,15 @@ def _network_note(run) -> str:
             "as unverified, never passed. Do not change permissions or bypass the sandbox.")
 
 
-def note(run) -> str:
-    specs, ctx = run.bridge.specs, run.ctx
-    finish = " or ".join(s.name for s in specs if s.terminal)
-    lines = [
-        "\n\n## Runtime",
-        f"You are the Arteliq {run.role} inside OpenAI Codex. Shell cwd: {run.state['run_dir']}.",
-        f"Deliverables: {ctx.shared_dir}.{ctx.shared_note}",
-        "Use the absolute deliverables path for shell commands, including checks. "
-        "In Arteliq paths shared/ means that exact directory. Do not append shared/ to it.",
-    ]
+def _terminal_names(specs):
+    return " or ".join(s.name for s in specs if s.terminal)
+
+
+def _workspace_note(run, specs):
+    if run.role == "intake" and any(s.name == "submit_contract" for s in specs):
+        return ["Call submit_contract as your first action, using only the supplied request. "
+                "Do not inspect files, use the shell or run checks. Leave implementation details to the planner."]
+    lines = ["Use the absolute deliverables path for shell commands, including checks."]
     if run.role in {"planner", "worker", "reviewer", "manager"}:
         lines.append("Codex may mount read-only placeholders (.git, .agents, .aws, .codex). "
                      "For exact directory checks, verify mount points before reporting extras. "
@@ -101,6 +100,19 @@ def note(run) -> str:
         lines.append("Use the Codex shell and apply_patch for files within your grants.")
     if run.project.refs:
         lines.append(f"Read-only reference sources: {', '.join(map(str, run.project.refs))}.")
+    return lines
+
+
+def note(run) -> str:
+    specs, ctx = run.bridge.specs, run.ctx
+    finish = _terminal_names(specs)
+    lines = [
+        "\n\n## Runtime",
+        f"You are the Arteliq {run.role} inside OpenAI Codex. Shell cwd: {run.state['run_dir']}.",
+        f"Deliverables: {ctx.shared_dir}.{ctx.shared_note}",
+        "In Arteliq paths shared/ means that exact directory. Do not append shared/ to it.",
+        *_workspace_note(run, specs),
+    ]
     lines.append(f"Your coordination tools on MCP server `artel`: {', '.join(s.name for s in specs)}.")
     if any(s.name == "task_submit" for s in specs):
         lines.append("For task_submit artifacts use shared/path/to/file or an absolute path. "

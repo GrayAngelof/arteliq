@@ -210,3 +210,30 @@ def test_venv_first():
     target = publish(dev, "check interpreter", {"tests/test_invariants.py": check})
     up.status(fetch=True)
     assert up.verify(target)["ok"]
+
+
+def test_failed_dependency_change_restores_the_previous_source_and_installed_deps(repos, monkeypatch):
+    dev, inst, up = repos
+    before = g(inst, "rev-parse", "HEAD")
+    after = publish(dev, "dep change", {"pyproject.toml": "[project]\n"})
+    attempts = []
+
+    def reinstall():
+        attempts.append(g(inst, "rev-parse", "HEAD"))
+        return {"ok": attempts[-1] == before, "output": "failed install"}
+
+    monkeypatch.setattr(up, "_reinstall_deps", reinstall)
+    with pytest.raises(UpdateError, match="source restored"):
+        up.apply(verify=False)
+    assert attempts == [after, before]
+    assert not up.history() and g(inst, "rev-parse", "HEAD") == before
+
+
+def test_update_does_not_use_a_stale_tracking_ref_after_fetch_failure(repos):
+    dev, inst, up = repos
+    publish(dev, "new", {"new.txt": "not installed"})
+    assert up.status()["can_update"]
+    g(inst, "remote", "set-url", "origin", str(inst / "missing"))
+    with pytest.raises(UpdateError, match="fetch"):
+        up.apply(verify=False)
+    assert not (inst / "new.txt").exists()

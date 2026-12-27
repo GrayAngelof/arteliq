@@ -82,27 +82,41 @@ class Updater:
         cur = self._git("rev-parse", "HEAD")
         remote = self._git("rev-parse", "--verify", "--quiet", self.upstream, check=False)
         out.update(current=cur, remote=remote or None, branch=self._git("rev-parse", "--abbrev-ref", "HEAD"))
+        if out["fetch_error"]:
+            out.update(available=False, can_update=False, reason=f"fetch failed: {out['fetch_error']}")
+            return self._remember(out)
         if not remote:
             out.update(available=False, can_update=False, reason=f"{self.upstream} not found")
             return self._remember(out)
+        self._describe(out, cur, remote)
+        reason = self._blocked_reason(out)
+        out.update(can_update=not reason, reason=reason)
+        return self._remember(out)
+
+    def _describe(self, out: dict, cur: str, remote: str) -> None:
         behind = int(self._git("rev-list", "--count", f"HEAD..{remote}") or 0)
         ahead = int(self._git("rev-list", "--count", f"{remote}..HEAD") or 0)
         dirty = [ln[3:] for ln in self._git("status", "--porcelain", "--untracked-files=no").splitlines()]
         log = self._git("log", "--first-parent", "--format=%H%x1f%cI%x1f%s", f"HEAD..{remote}") if behind else ""
-        commits = [dict(zip(("sha", "date", "subject"), ln.split("\x1f"))) for ln in log.splitlines() if ln]
+        commits = [self._commit_info(ln) for ln in log.splitlines() if ln]
         changed = self._git("diff", "--name-only", "HEAD", remote).splitlines() if behind else []
         out.update(behind=behind, ahead=ahead, dirty=dirty, commits=commits[:100], changed_files=len(changed),
                    deps_changed="pyproject.toml" in changed, roadmap_done=self._roadmap_done(cur, remote),
                    available=behind > 0)
-        reason = ""
-        if not behind:
-            reason = UP_TO_DATE
-        elif dirty:
-            reason = f"локальные изменения в {len(dirty)} файлах: сохраните (commit) или отмените их"
-        elif ahead:
-            reason = f"в локальной истории {ahead} коммитов, которых нет в {self.upstream}; обновление только догоняет его"
-        out.update(can_update=behind > 0 and not reason, reason=reason)
-        return self._remember(out)
+
+    @staticmethod
+    def _commit_info(line: str) -> dict:
+        sha, date, subject = line.split("\x1f", 2)
+        return {"sha": sha, "date": date, "subject": subject}
+
+    def _blocked_reason(self, out: dict) -> str:
+        if not out["behind"]:
+            return UP_TO_DATE
+        if out["dirty"]:
+            return f"локальные изменения в {len(out['dirty'])} файлах: сохраните (commit) или отмените их"
+        if out["ahead"]:
+            return f"в локальной истории {out['ahead']} коммитов вне {self.upstream}; требуется ручное слияние"
+        return ""
 
     def _remember(self, out: dict) -> dict:
         self._last = out
@@ -162,7 +176,15 @@ class Updater:
                 self._record({"action": "refused", "from": before, "to": target, "reason": "verification failed",
                               "output": v["output"][-800:]})
                 raise UpdateError(f"the new version fails its {v['mode']} checks; not installed:\n{v['output'][-1200:]}")
-        old = new = None
+        old, new = self._stage_native(before, target)
+        self._switch(before, target, old, new, st["deps_changed"])
+        entry = self._record({"action": "update", "from": before, "to": target, "commits": len(st["commits"]),
+                              "roadmap_done": [r["id"] for r in st["roadmap_done"]],
+                              "native_from": old, "native_to": new,
+                              "deps": {"ok": True} if st["deps_changed"] else None})
+        return {"updated": True, **entry, "restart_required": True}
+
+    def _stage_native(self, before, target):
         link = self.native_link
         if link and link.is_symlink() and self._git("diff", "--name-only", before, target, "--", "native"):
             try:
@@ -171,45 +193,47 @@ class Updater:
                     wt = Path(tmp) / "candidate"
                     self._git("worktree", "add", "--detach", "--quiet", str(wt), target)
                     try:
-                        new = native_install.build(wt, link)
+                        return old, native_install.build(wt, link)
                     finally:
                         self._git("worktree", "remove", "--force", str(wt), check=False)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 raise UpdateError(f"native build failed before update: {exc}") from exc
-        self._switch(before, target, old, new, st["deps_changed"])
-        entry = self._record({"action": "update", "from": before, "to": target, "commits": len(st["commits"]),
-                              "roadmap_done": [r["id"] for r in st["roadmap_done"]],
-                              "native_from": old, "native_to": new,
-                              "deps": {"ok": True} if st["deps_changed"] else None})
-        return {"updated": True, **entry, "restart_required": True}
+        return None, None
 
-    def _switch(self, before, target, old, new, deps, rollback=False):
-        link = self.native_link
+    def _check_switch(self, before, old, new):
         if self._git("rev-parse", "HEAD") != before or self._git("status", "--porcelain", "--untracked-files=no"):
             raise UpdateError("checkout changed during update")
-        if new:
-            if not link or not link.is_symlink() or os.readlink(link) != old:
-                raise UpdateError("native installation changed since last update")
-            try:
-                native_install.validate(link, new)
-            except ValueError as exc:
-                raise UpdateError(str(exc)) from exc
+        if not new:
+            return
+        link = self.native_link
+        if not link or not link.is_symlink() or os.readlink(link) != old:
+            raise UpdateError("native installation changed since last update")
+        try:
+            native_install.validate(link, new)
+        except ValueError as exc:
+            raise UpdateError(str(exc)) from exc
+
+    def _switch(self, before, target, old, new, deps, rollback=False):
+        self._check_switch(before, old, new)
         if rollback:
             self._git("reset", "--keep", "--quiet", target)
         else:
             self._git("merge", "--ff-only", "--quiet", target)
         try:
-            if deps:
-                result = self._reinstall_deps()
-                if not result["ok"]:
-                    raise UpdateError(result["output"])
-            if new and link:
-                native_install.activate(link, new)
+            self._finish_switch(deps, new)
         except (OSError, ValueError, subprocess.SubprocessError, UpdateError) as exc:
             self._git("reset", "--keep", "--quiet", before)
             if deps and not self._reinstall_deps()["ok"]:
                 raise UpdateError("source restored, check Python dependencies") from exc
             raise UpdateError(f"switch failed, source restored: {exc}") from exc
+
+    def _finish_switch(self, deps, new):
+        if deps:
+            result = self._reinstall_deps()
+            if not result["ok"]:
+                raise UpdateError(result["output"])
+        if new and self.native_link:
+            native_install.activate(self.native_link, new)
 
     def rollback(self) -> dict:
         hist = [h for h in self.history() if h["action"] == "update"]

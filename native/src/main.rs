@@ -92,6 +92,11 @@ fn default_port() -> u16 {
 }
 
 fn run() -> io::Result<i32> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args == ["--version"] {
+        println!("arteliq {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
     let exe = env::current_exe()?;
     let bin = installed_bin(&exe);
     let base = PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("HOME missing"))?)
@@ -103,7 +108,6 @@ fn run() -> io::Result<i32> {
         .map(PathBuf::from)
         .or_else(|| bin.map(|b| b.join("python")))
         .unwrap_or_else(|| base.join("venv/bin/python"));
-    let args: Vec<_> = env::args_os().skip(1).collect();
     if env::var_os("ARTELIQ_PYTHON_ONLY").is_none() {
         if let Some((port, background)) = server::cli(&args) {
             let code = server::serve(&py, port, background)?;

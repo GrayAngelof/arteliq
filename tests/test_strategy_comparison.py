@@ -52,7 +52,8 @@ def test_three_clean_arms_and_rotating_order(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("change,expected", [
     ({"usage_missing": 1}, "unverified"), ({"settings_match": False}, "unverified"),
-    ({"status": "paused_budget"}, "failed"), ({"exit": 1}, "failed"), ({"tokens": 101}, "over_budget"), ({"wall_s": 11}, "failed"),
+    ({"status": "paused_budget"}, "failed"), ({"exit": 1}, "failed"), ({"tokens": 101}, "over_budget"),
+    ({"wall_s": 11}, "failed"),
     ({"pass": False}, "failed"), ({"tokens": 100}, "solved"),
 ])
 def test_budget_is_per_solution(change, expected):

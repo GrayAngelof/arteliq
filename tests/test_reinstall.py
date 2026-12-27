@@ -332,3 +332,21 @@ def test_preserve_wrapper_and_refuse_linked_worktrees(box):
     result = run_sh(env, "--reinstall")
     assert result.returncode and "linked git worktrees" in result.stdout + result.stderr
     assert g(linked, "rev-parse", "HEAD") == g(ah / "app", "rev-parse", "HEAD")
+
+
+@posix_only
+def test_unavailable_required_native_toolchain_stops_before_replacing_install(box):
+    directory, ah, env = box
+    assert run_sh(env).returncode == 0
+    marker = ah / "venv" / "KEEP"
+    marker.touch()
+    tools = directory / "broken"
+    tools.mkdir()
+    cargo = tools / "cargo"
+    cargo.write_text("#!/bin/sh\nexit 42\n")
+    cargo.chmod(0o700)
+    env.update(ARTEL_NATIVE="1", PATH=str(tools) + os.pathsep + env["PATH"])
+    result = run_sh(env, "--reinstall")
+    assert result.returncode and "ARTEL_NATIVE=1" in result.stdout + result.stderr
+    assert marker.is_file() and (ah / "app/install.sh").is_file()
+    assert not list(ah.glob("*.new-*"))
