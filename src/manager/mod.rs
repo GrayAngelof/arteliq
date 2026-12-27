@@ -338,3 +338,10 @@ impl<'a> Manager<'a> {
 }
 #[cfg(test)]
 mod tests;
+
+pub fn resume(p: &Project, stop: &Stop, via: &str) -> Result<String> {
+    let _guard = p.claim("resume")?;
+    p.log.emit("owner/resume", json!({"via":via}))?;
+    continue_after_human(p)?;
+    run_owned(p, stop)
+}

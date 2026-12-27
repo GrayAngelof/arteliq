@@ -1,16 +1,31 @@
-use arteliq::{Result, agent, config::Config, mcp};
+//! One executable owns the CLI, local server, desktop launcher and private
+//! protocol entry points used by Codex and Claude Code.
+mod cli;
+use arteliq::{
+    Json, Result, agent, config::Config, embeddings, events::redact, mcp, process::Stop,
+};
 use clap::{Parser, Subcommand};
-use std::{io::Read, path::PathBuf, process::ExitCode};
+use std::{
+    io::{Read, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 #[derive(Parser)]
 #[command(name = "arteliq", version, about = "Local multi-agent project runner")]
 struct Cli {
+    /// Additional YAML configuration layered over ~/.artel/artel.yaml.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Print machine-readable output.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Core(Box<cli::Core>),
     #[command(name = "__mcp", hide = true)]
     Mcp { connection: PathBuf },
     #[command(name = "__policy", hide = true)]
@@ -18,27 +33,65 @@ enum Command {
     #[command(name = "__loopback", hide = true)]
     Loopback,
 }
-fn start(cli: Cli) -> Result<()> {
+fn print_json(value: &Json) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, value)?;
+    writeln!(out)?;
+    Ok(())
+}
+fn interrupts() -> Result<Stop> {
+    let signal = Stop::default();
+    let flag = signal.clone();
+    ctrlc::set_handler(move || {
+        if flag.cancelled() {
+            std::process::exit(130)
+        }
+        flag.cancel()
+    })?;
+    Ok(signal)
+}
+fn start(cli: Cli) -> Result<u8> {
+    let config = || Config::load(cli.config.as_deref());
     match cli.command {
-        Command::Mcp { connection } => mcp::proxy(&connection),
+        Command::Mcp { connection } => mcp::proxy(&connection)?,
         Command::Policy { root } => {
-            let c = Config::load(cli.config.as_deref())?;
             let input = serde_json::from_reader(std::io::stdin().lock().take(2_000_000))?;
-            agent::hook(&c, &root, input)
+            agent::hook(&config()?, &root, input)?;
         }
         Command::Loopback => {
             agent::loopback()?;
             println!("loopback-ok");
-            Ok(())
+        }
+        Command::Core(cmd) => return cmd.execute(config()?, cli.json),
+    }
+    Ok(0)
+}
+fn main() -> ExitCode {
+    let r = start(Cli::parse());
+    embeddings::reset();
+    match r {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+            {
+                return ExitCode::SUCCESS;
+            }
+            let detail = redact(&format!("{e:#}"));
+            eprintln!("{detail}");
+            ExitCode::from(if detail.contains("Проект уже выполняется") {
+                3
+            } else {
+                2
+            })
         }
     }
 }
-fn main() -> ExitCode {
-    match start(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{}", arteliq::events::redact(&format!("{e:#}")));
-            ExitCode::from(2)
-        }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn command_definitions_are_unambiguous() {
+        use clap::CommandFactory;
+        super::Cli::command().debug_assert();
     }
 }
