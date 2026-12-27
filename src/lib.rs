@@ -11,3 +11,5 @@ pub mod policy;
 pub mod process;
 pub mod project;
 pub mod sandbox;
+pub mod workspace;
+pub mod worktree;
