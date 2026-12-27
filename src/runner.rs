@@ -21,6 +21,7 @@ pub struct Runner {
     config: Arc<RwLock<Config>>,
     jobs: Arc<Registry>,
     pub shutdown: Stop,
+    pub results: crate::result_run::Results,
 }
 #[derive(Default)]
 struct Registry {
@@ -46,6 +47,7 @@ impl Runner {
         Self {
             config: Arc::new(RwLock::new(cfg)),
             jobs: Arc::default(),
+            results: Default::default(),
             shutdown,
         }
     }
@@ -215,6 +217,7 @@ impl Runner {
     }
     pub fn close(&self) {
         self.shutdown.cancel();
+        self.results.close();
         if let Ok(active) = self.jobs.active.lock() {
             for stop in active.values() {
                 stop.cancel();

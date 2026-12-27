@@ -236,3 +236,43 @@ fn remote_sessions_gate_previews_and_disconnect_on_rotation() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn preview_requires_exact_confirmation_and_stops_with_dashboard() -> Result<()> {
+    use arteliq::project::Create;
+    let d = Dashboard::new(false)?;
+    let p = Project::create(&d.cfg, "viewer", Create::default())?;
+    let file = format!("server{}", std::env::consts::EXE_SUFFIX);
+    let exec = std::process::Command::new("rustc")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/helpers/result.rs"
+        ))
+        .arg("-o")
+        .arg(p.shared.join(&file))
+        .status()?;
+    assert!(exec.success());
+    let command = format!("./{file}");
+    p.set(json!({"run":{"command":command,"url_path":"/page"}}))?;
+    let path = "/api/projects/viewer/run";
+    for data in [
+        json!({"action":"start"}),
+        json!({"action":"start","confirmed":true,"command":"./different"}),
+    ] {
+        assert_eq!(d.post(path, data).send()?.status(), 428);
+    }
+    let data = json!({"action":"start","confirmed":true,"command":command});
+    let info = d
+        .post(path, data)
+        .send()?
+        .error_for_status()?
+        .json::<Json>()?;
+    assert_eq!(info["state"], "running", "{info}");
+    let url = info["url"].as_str().unwrap().to_owned();
+    assert!(url.ends_with("/page"));
+    assert_eq!(d.client.get(&url).send()?.text()?, "Arteliq");
+    let client = d.client.clone();
+    drop(d);
+    assert!(client.get(url).send().is_err());
+    Ok(())
+}

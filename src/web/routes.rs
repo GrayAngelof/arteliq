@@ -114,6 +114,7 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
             let rel = r.q("path");
             match tail {
                 [] => Ok(ok(view::project(&p, runner, user, remote)?)),
+                ["run"] => Ok(ok(crate::result_run::status(&p)?)),
                 ["events"] => sse(app, r, p.log),
                 ["tree"] => {
                     let since = p
@@ -231,6 +232,43 @@ pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
             }
             let id = runner.start(goal, data["name"].as_str().filter(|s| !s.trim().is_empty()))?;
             Ok(ok(json!({"slug":id})))
+        }
+        ["api", "projects", id, "open-folder"] => {
+            if app.auth.is_some() {
+                return Ok(fail(403, "В удалённом режиме скачайте архив"));
+            }
+            let p = runner.open(id)?;
+            Ok(ok(
+                json!({"opened":crate::result_run::open_folder(&p.shared)?,"path":p.shared}),
+            ))
+        }
+        ["api", "projects", id, "run"] => {
+            let p = runner.open(id)?;
+            match string(&data["action"]) {
+                "start" => {
+                    let expected = if data["confirmed"] == true {
+                        data["command"].as_str()
+                    } else {
+                        None
+                    };
+                    let v = runner.results.start(&p, expected)?;
+                    Ok(reply(
+                        if flag(&v["confirm"]) {
+                            428
+                        } else if flag(&v["busy"]) {
+                            409
+                        } else {
+                            200
+                        },
+                        v,
+                    ))
+                }
+                "stop" => {
+                    runner.results.stop(&p)?;
+                    Ok(ok(crate::result_run::status(&p)?))
+                }
+                _ => Ok(fail(400, "Доступные действия — start и stop")),
+            }
         }
         ["api", "projects", id, "stop"] => Ok(ok(json!({"stopped":runner.stop(id,"web")?}))),
         ["api", "projects", id, "resume"] => {

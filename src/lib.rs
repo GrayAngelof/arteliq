@@ -31,6 +31,7 @@ pub mod providers;
 pub mod provision;
 pub mod refine;
 pub mod reports;
+pub mod result_run;
 pub mod retrieval;
 pub mod routing;
 pub mod runner;

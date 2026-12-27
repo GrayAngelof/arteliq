@@ -57,6 +57,12 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    /// Start a project result, check its status, stop it or open its folder.
+    Result {
+        #[arg(value_parser=["run","open","status","stop"])]
+        action: String,
+        project: String,
+    },
     /// List failure reports, inspect the redacted Markdown or send one to GitHub.
     Report {
         #[arg(default_value="list",value_parser=["list","show","send"])]
@@ -347,6 +353,48 @@ fn metrics(p: &Project, target: Option<&str>, as_json: bool) -> Result<()> {
 impl Core {
     pub fn execute(self, cfg: Config, as_json: bool) -> Result<u8> {
         match self {
+            Self::Result { action, project } => {
+                use arteliq::result_run as preview;
+                let p = Project::open(&cfg, &project)?;
+                let results = preview::Results::default();
+                match action.as_str() {
+                    "status" => print_json(&preview::status(&p)?)?,
+                    "open" => print_json(
+                        &json!({"path":p.shared,"opened":preview::open_folder(&p.shared)?}),
+                    )?,
+                    "stop" => print_json(&json!({"stopped":results.stop(&p)?}))?,
+                    _ => {
+                        let stop = interrupts()?;
+                        let command = preview::display_spec(&preview::spec(&p)?);
+                        let info = results.start(&p, Some(&command))?;
+                        if as_json {
+                            print_json(&info)?
+                        } else {
+                            println!(
+                                "Открыть {}  ({})",
+                                string(&info["url"]),
+                                string(&info["state"])
+                            );
+                            if !flag(&info["running"]) {
+                                eprintln!("{}", string(&info["log"]))
+                            } else {
+                                println!("Ctrl+C для остановки");
+                            }
+                        }
+                        if !flag(&info["running"]) {
+                            return Ok(1);
+                        }
+                        let res = (|| -> Result<()> {
+                            while !stop.cancelled() && flag(&preview::status(&p)?["running"]) {
+                                std::thread::sleep(Duration::from_millis(250));
+                            }
+                            Ok(())
+                        })();
+                        results.close();
+                        res?;
+                    }
+                }
+            }
             Self::Report { action, id, limit } => {
                 use arteliq::reports;
                 let id = id.as_deref().unwrap_or("");
