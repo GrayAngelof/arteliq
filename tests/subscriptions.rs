@@ -82,6 +82,24 @@ fn subscription_stream_settles_partial_usage_at_budget() -> Result<()> {
     Ok(())
 }
 #[test]
+fn partial_claude_frames_use_per_message_high_water_marks() -> Result<()> {
+    let (_dir, p, out) = invoke("claude_code", "partial", 0)?;
+    assert_eq!(out.name(), "review_verdict", "{out:?}");
+    assert!(out.usage_missing);
+    assert_eq!(out.usage.input_tokens, 64);
+    assert_eq!(out.usage.output_tokens, 15);
+    assert_eq!(out.usage.cached, 80);
+    let attempts = p.log.read(0, 5, &["agent/attempt"])?;
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0]["usage_source"], "stream_partial");
+    assert_eq!(attempts[0]["usage_missing"], true);
+    let (_dir, _p, limited) = invoke("claude_code", "partial", 9000)?;
+    assert_eq!(limited.status, "budget");
+    assert!(limited.terminal.is_none());
+    Ok(())
+}
+
+#[test]
 fn absent_cli_usage_pauses_budgeted_run() -> Result<()> {
     let (_t, _p, out) = invoke("codex", "missing", 1000)?;
     assert_eq!(out.status, "budget", "{out:?}");

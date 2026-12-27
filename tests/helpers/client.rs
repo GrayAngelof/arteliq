@@ -178,6 +178,12 @@ fn main() {
             "{}",
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"mcp__artel__review_verdict","input":{}}]}}"#
         );
+        if scenario == "partial" {
+            for (id, output) in [("a", 6), ("a", 11), ("a", 6), ("b", 4)] {
+                println!(r#"{{"type":"assistant","message":{{"id":"{id}","content":[],"usage":{{"input_tokens":30,"cache_creation_input_tokens":2,"cache_read_input_tokens":40,"output_tokens":{output}}}}}}}"#);
+            }
+            return;
+        }
         println!(
             "{}",
             r#"{"type":"result","is_error":false,"session_id":"session1","usage":{"input_tokens":32,"cache_creation_input_tokens":3,"cache_read_input_tokens":100,"output_tokens":12},"total_cost_usd":0.03}"#

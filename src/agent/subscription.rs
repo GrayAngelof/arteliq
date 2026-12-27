@@ -200,7 +200,7 @@ impl Session<'_> {
             "continuation"
         };
         run.ctx.event("agent/attempt",json!({"runtime":rt,"attempt":number,"resumed":number>1,"duration_s":started.elapsed().as_secs_f64(),"returncode":code,"reason":reason,"usage":usage,"usage_missing":missing,
-           "usage_source":if recovered{"rollout_partial"}else if missing{"missing"}else{"cli"},"turn_completed":attempt.completed}))?;
+           "usage_source":if recovered && rt == "claude_code" {"stream_partial"}else if recovered{"rollout_partial"}else if missing{"missing"}else{"cli"},"turn_completed":attempt.completed}))?;
         outcome?;
         ensure!(attempt.failed.is_empty(), "{rt} failed: {}", attempt.failed);
         if run.ctx.terminal.is_none() && code != Some(0) {

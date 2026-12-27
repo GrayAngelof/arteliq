@@ -8,16 +8,40 @@ use std::collections::HashMap;
 pub(super) struct Conversation {
     pub totals: Totals,
     pub detector: Detector,
-    pending: HashMap<String, (String, bool)>,
+    pending: HashMap<String, (String, Option<String>)>,
     warned: bool,
 }
 #[derive(Default)]
 pub(super) struct Attempt {
     pub usage: Option<Usage>,
     pub partial: Option<Usage>,
+    messages: HashMap<String, Usage>,
     pub completed: bool,
     pub failed: String,
     pub close_reason: String,
+}
+impl Attempt {
+    // A CLI can split an assistant message into several blocks carrying the
+    // same message ID and cumulative counters. Charge only newly observed
+    // tokens while waiting for the authoritative final result.
+    fn observe_partial(&mut self, message: &Json) {
+        let Some(mut u) = Usage::anthropic(&message["usage"]) else {
+            return;
+        };
+        if let Some(id) = message["id"].as_str().filter(|s| !s.is_empty()) {
+            let high = self.messages.entry(id.to_owned()).or_default();
+            for (prior, next) in [
+                (&mut high.input_tokens, &mut u.input_tokens),
+                (&mut high.output_tokens, &mut u.output_tokens),
+                (&mut high.cached, &mut u.cached),
+            ] {
+                let delta = next.saturating_sub(*prior);
+                *prior += delta;
+                *next = delta;
+            }
+        }
+        self.partial.get_or_insert_default().add(u);
+    }
 }
 impl Conversation {
     fn observe(&mut self, stage: Option<&str>, ctx: &ToolContext) -> Result<()> {
@@ -121,132 +145,16 @@ impl Conversation {
                 let cmd = string(&item["command"]);
                 check_command(ctx, cmd)?;
             }
-            "item.completed" => {
-                let id = string(&item["id"]);
-                let mut blocks = vec![];
-                match kind {
-                    "agent_message" => {
-                        let s = string(&item["text"]);
-                        self.text(s, ctx, out)?;
-                        blocks.push(text(clip(s, 3000)));
-                    }
-                    "command_execution" => {
-                        let cmd = string(&item["command"]);
-                        check_command(ctx, cmd)?;
-                        let args = json!({"command":cmd});
-                        let output = string(&item["aggregated_output"]);
-                        let failed = item["exit_code"].as_i64().is_some_and(|n| n != 0);
-                        ctx.outputs.push(window(&redact(output), 3000, "\n…{n}…\n"));
-                        self.external(ctx, out, "shell", &args, output, failed)?;
-                        blocks.push(json!({"type":"tool_use","id":id,"name":"shell","input":{"command":clip(cmd,600)}}));
-                    }
-                    "file_change" => {
-                        let args = json!({"changes":item["changes"]});
-                        if item["status"] != "failed" {
-                            for ch in array(&item["changes"]) {
-                                if let Some(s) = ch["path"].as_str() {
-                                    ctx.edited.push(s.into());
-                                }
-                            }
-                        }
-                        self.external(
-                            ctx,
-                            out,
-                            "apply_patch",
-                            &args,
-                            string(&item["status"]),
-                            item["status"] == "failed",
-                        )?;
-                        blocks.push(json!({"type":"tool_use","name":"apply_patch","id":id}));
-                    }
-                    "mcp_tool_call" => {
-                        blocks.push(json!({"type":"tool_use","name":item["tool"],"id":id}))
-                    }
-                    "web_search" => {
-                        let args = json!({"query":item["query"]});
-                        self.external(ctx, out, "web_search", &args, "", false)?;
-                        blocks.push(json!({"type":"tool_use","name":"web_search","id":id}));
-                    }
-                    "error" => a.failed = redact(clip(string(&item["message"]), 1000)),
-                    _ => {}
-                }
-                if !blocks.is_empty() {
-                    out.turns += 1;
-                    ctx.event("llm/response",json!({"turn":out.turns,"runtime":"codex","model":out.model,"blocks":blocks,"stop_reason":if kind=="agent_message"{"end_turn"}else{"tool_use"}}))?;
-                }
-            }
+            "item.completed" => self.codex_item(item, kind, ctx, out, a)?,
             "system" if frame["subtype"] == "init" => {
                 self.totals.session(session);
                 if let Some(m) = frame["model"].as_str() {
                     out.model = m.into();
                 }
             }
-            "assistant" => {
-                if let Some(m) = msg["model"].as_str() {
-                    out.model = m.into();
-                }
-                let mut blocks = vec![];
-                for b in array(&msg["content"]) {
-                    match string(&b["type"]) {
-                        "text" => {
-                            let s = string(&b["text"]);
-                            self.text(s, ctx, out)?;
-                            blocks.push(text(clip(s, 3000)));
-                        }
-                        "tool_use" => {
-                            let name = string(&b["name"]);
-                            let input = &b["input"];
-                            blocks.push(json!({"name":name,"id":b["id"],"type":"tool_use"}));
-                            if name.starts_with("mcp__artel__") {
-                                continue;
-                            }
-                            self.tool(name, input, ctx)?;
-                            out.tool_calls += 1;
-                            let edited = matches!(name, "Write" | "Edit" | "MultiEdit");
-                            if edited && let Some(p) = input["file_path"].as_str() {
-                                ctx.edited.push(p.to_owned());
-                            }
-                            if name == "Bash" {
-                                check_command(ctx, string(&input["command"]))?;
-                            }
-                            self.pending
-                                .insert(string(&b["id"]).to_owned(), (name.to_owned(), edited));
-                            ctx.event("tool/call",json!({"tool":name,"input":short_args(input),"runtime":"claude_code"}))?;
-                        }
-                        _ => {}
-                    }
-                }
-                if !blocks.is_empty() {
-                    out.turns += 1;
-                    ctx.event("llm/response",json!({"turn":out.turns,"runtime":"claude_code","model":out.model,"blocks":blocks,"stop_reason":msg["stop_reason"],"usage":msg["usage"]}))?;
-                }
-                if let Some(u) = Usage::anthropic(&msg["usage"]) {
-                    a.partial.get_or_insert_default().add(u);
-                }
-            }
-            "user" => {
-                for b in array(&msg["content"]) {
-                    if b["type"] != "tool_result" {
-                        continue;
-                    }
-                    let Some((name, edited)) = self.pending.remove(string(&b["tool_use_id"]))
-                    else {
-                        continue;
-                    };
-                    let s = b["content"].as_str().map(str::to_owned).unwrap_or_else(|| {
-                        array(&b["content"])
-                            .iter()
-                            .map(|v| string(&v["text"]))
-                            .collect::<String>()
-                    });
-                    if name == "Bash" {
-                        ctx.outputs.push(window(&redact(&s), 3000, "\n…{n}…\n"));
-                    }
-                    self.result(&name, &s, edited, ctx)?;
-                    ctx.event("tool/result",json!({"tool":name,"output":window(&s,1800,"\n…{n}…\n"),"is_error":flag(&b["is_error"])}))?;
-                }
-            }
-            "result" => {
+            "assistant" => self.claude_assistant(msg, ctx, out, a)?,
+            "user" => self.claude_results(msg, ctx)?,
+            "result" if !a.completed => {
                 self.totals.session(session);
                 a.completed = true;
                 a.usage = Usage::anthropic(&frame["usage"]).map(|mut u| {
@@ -258,6 +166,144 @@ impl Conversation {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+    fn codex_item(
+        &mut self,
+        item: &Json,
+        kind: &str,
+        ctx: &mut ToolContext,
+        out: &mut Outcome,
+        a: &mut Attempt,
+    ) -> Result<()> {
+        let id = string(&item["id"]);
+        let mut blocks = vec![];
+        match kind {
+            "agent_message" => {
+                let s = string(&item["text"]);
+                self.text(s, ctx, out)?;
+                blocks.push(text(clip(s, 3000)));
+            }
+            "command_execution" => {
+                let cmd = string(&item["command"]);
+                check_command(ctx, cmd)?;
+                let args = json!({"command":cmd});
+                let output = string(&item["aggregated_output"]);
+                let failed = item["exit_code"].as_i64().is_some_and(|n| n != 0);
+                ctx.outputs.push(window(&redact(output), 3000, "\n…{n}…\n"));
+                self.external(ctx, out, "shell", &args, output, failed)?;
+                blocks.push(json!({"type":"tool_use","id":id,"name":"shell","input":{"command":clip(cmd,600)}}));
+            }
+            "file_change" => {
+                let args = json!({"changes":item["changes"]});
+                if item["status"] != "failed" {
+                    for ch in array(&item["changes"]) {
+                        if let Some(s) = ch["path"].as_str() {
+                            ctx.edited.push(s.into());
+                        }
+                    }
+                }
+                self.external(
+                    ctx,
+                    out,
+                    "apply_patch",
+                    &args,
+                    string(&item["status"]),
+                    item["status"] == "failed",
+                )?;
+                blocks.push(json!({"type":"tool_use","name":"apply_patch","id":id}));
+            }
+            "mcp_tool_call" => blocks.push(json!({"type":"tool_use","name":item["tool"],"id":id})),
+            "web_search" => {
+                let args = json!({"query":item["query"]});
+                self.external(ctx, out, "web_search", &args, "", false)?;
+                blocks.push(json!({"type":"tool_use","name":"web_search","id":id}));
+            }
+            "error" => a.failed = redact(clip(string(&item["message"]), 1000)),
+            _ => {}
+        }
+        if !blocks.is_empty() {
+            out.turns += 1;
+            ctx.event("llm/response",json!({"turn":out.turns,"runtime":"codex","model":out.model,"blocks":blocks,"stop_reason":if kind=="agent_message"{"end_turn"}else{"tool_use"}}))?;
+        }
+        Ok(())
+    }
+    fn claude_assistant(
+        &mut self,
+        msg: &Json,
+        ctx: &mut ToolContext,
+        out: &mut Outcome,
+        a: &mut Attempt,
+    ) -> Result<()> {
+        if let Some(m) = msg["model"].as_str() {
+            out.model = m.into();
+        }
+        let mut blocks = vec![];
+        for b in array(&msg["content"]) {
+            match string(&b["type"]) {
+                "text" => {
+                    let s = string(&b["text"]);
+                    self.text(s, ctx, out)?;
+                    blocks.push(text(clip(s, 3000)));
+                }
+                "tool_use" => {
+                    let name = string(&b["name"]);
+                    let input = &b["input"];
+                    blocks.push(json!({"name":name,"id":b["id"],"type":"tool_use"}));
+                    if name.starts_with("mcp__artel__") {
+                        continue;
+                    }
+                    self.tool(name, input, ctx)?;
+                    out.tool_calls += 1;
+                    let edited = matches!(name, "Write" | "Edit" | "MultiEdit");
+                    let path = input["file_path"]
+                        .as_str()
+                        .filter(|_| edited)
+                        .map(str::to_owned);
+                    if name == "Bash" {
+                        check_command(ctx, string(&input["command"]))?;
+                    }
+                    self.pending
+                        .insert(string(&b["id"]).to_owned(), (name.to_owned(), path));
+                    ctx.event(
+                        "tool/call",
+                        json!({"tool":name,"input":short_args(input),"runtime":"claude_code"}),
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        if !blocks.is_empty() {
+            out.turns += 1;
+            ctx.event("llm/response",json!({"turn":out.turns,"runtime":"claude_code","model":out.model,"blocks":blocks,"stop_reason":msg["stop_reason"],"usage":msg["usage"]}))?;
+        }
+        a.observe_partial(msg);
+        Ok(())
+    }
+    fn claude_results(&mut self, msg: &Json, ctx: &mut ToolContext) -> Result<()> {
+        for b in array(&msg["content"]) {
+            if b["type"] != "tool_result" {
+                continue;
+            }
+            let Some((name, path)) = self.pending.remove(string(&b["tool_use_id"])) else {
+                continue;
+            };
+            let s = b["content"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                array(&b["content"])
+                    .iter()
+                    .map(|v| string(&v["text"]))
+                    .collect::<String>()
+            });
+            let safe = redact(&s);
+            if name == "Bash" {
+                ctx.outputs.push(window(&safe, 3000, "\n…{n}…\n"));
+            }
+            let failed = flag(&b["is_error"]);
+            let changed = path.filter(|_| !failed);
+            self.result(&name, &s, changed.is_some(), ctx)?;
+            ctx.edited.extend(changed);
+            ctx.event("tool/result",json!({"tool":name,"output":window(&safe,1800,"\n…{n}…\n"),"is_error":failed,"redacted":safe!=s}))?;
         }
         Ok(())
     }
@@ -277,9 +323,10 @@ impl Conversation {
             "tool/call",
             json!({"tool":name,"input":short_args(args),"runtime":"codex"}),
         )?;
-        ctx.event("tool/result",json!({"tool":name,"output":window(s,1800,"\n…{n}…\n"),"is_error":failed,"redacted":redact(s)!=s}))?;
+        let safe = redact(s);
+        ctx.event("tool/result",json!({"tool":name,"output":window(&safe,1800,"\n…{n}…\n"),"is_error":failed,"redacted":safe!=s}))?;
         self.result(name, s, edited, ctx)?;
-        out.note(&format!("{name}: {}", clip(s, 400)));
+        out.note(&format!("{name}: {}", clip(&safe, 400)));
         Ok(())
     }
 }
