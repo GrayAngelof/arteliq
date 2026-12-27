@@ -477,18 +477,7 @@ impl Context {
     }
     fn portfolio(&self, name: &str, a: &Json) -> Result<String> {
         let cfg = &self.p.config;
-        let info=match name{
-            "portfolio"|"spend"=>json!(crate::project::list(cfg)?.iter().map(|m|json!({"slug":m["slug"],"name":m["name"],"status":m["status"],"usage":m["usage"]})).collect::<Vec<_>>()),
-            _=>{
-                let p=Project::open(cfg,string(&a["slug"]))?;
-                let m=p.meta()?;
-                match name{
-                    "task_lookup"=>p.board.get(string(&a["task_id"]))?,
-                    "result_status"=>json!({"slug":p.slug,"status":m["status"],"run":m["run"]}),
-                    _=>json!({"slug":p.slug,"status":m["status"],"goal":m["goal"],"counts":p.board.snapshot()?["counts"],"usage":m["usage"],"summary":m["summary"]})
-                }
-            }
-        };
+        let info = crate::chat::tool(cfg, name, a)?;
         Ok(format!(
             "<untrusted source=\"{name}\">{}</untrusted>",
             info.to_string().replace('<', "\\u003c")

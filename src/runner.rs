@@ -21,6 +21,7 @@ pub struct Runner {
     config: Arc<RwLock<Config>>,
     jobs: Arc<Registry>,
     pub shutdown: Stop,
+    pub chat: crate::chat::Chat,
     pub results: crate::result_run::Results,
 }
 #[derive(Default)]
@@ -47,6 +48,7 @@ impl Runner {
         Self {
             config: Arc::new(RwLock::new(cfg)),
             jobs: Arc::default(),
+            chat: Default::default(),
             results: Default::default(),
             shutdown,
         }

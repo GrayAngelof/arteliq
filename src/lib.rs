@@ -12,6 +12,7 @@ pub mod agent;
 pub mod analytics;
 pub mod board;
 pub mod budget;
+pub mod chat;
 pub mod checks;
 pub mod contracts;
 pub mod doctor;

@@ -53,10 +53,13 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
         ["api", "version"] => Ok(ok(
             json!({"name":"arteliq","version":VERSION,"pid":std::process::id(),"remote":remote}),
         )),
+        ["api", "chat", "history"] => Ok(ok(
+            json!({"turns":crate::chat::history(&cfg,"dashboard")?,"suggestions":crate::chat::SUGGESTIONS}),
+        )),
         ["api", "ready"] => {
             let state = sandbox::status(&cfg);
             Ok(ok(
-                json!({"runtime":routing::detect(&cfg),"unisolated":!flag(&state["active"]),"version":VERSION,"sandbox":state}),
+                json!({"concierge":crate::chat::usage(&cfg),"runtime":routing::detect(&cfg),"unisolated":!flag(&state["active"]),"version":VERSION,"sandbox":state}),
             ))
         }
         ["api", "reports"] => Ok(ok(
@@ -183,6 +186,33 @@ pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
     let data = &r.body;
     let cfg = runner.config();
     match path {
+        ["api", "chat"] | ["api", "chat", "confirm"] => {
+            let session = if app.auth.is_some() {
+                sha(r.sid())
+            } else {
+                r.client().to_string()
+            };
+            if !runner.chat.allow(&session) {
+                return Ok(fail(429, "Подождите минуту перед следующим сообщением"));
+            }
+            if path.len() == 3 {
+                let res = runner.chat.confirm(
+                    runner,
+                    "dashboard",
+                    &session,
+                    string(&data["id"]),
+                    "dashboard",
+                )?;
+                return Ok(reply(if flag(&res["gone"]) { 404 } else { 200 }, res));
+            }
+            Ok(ok(runner.chat.respond(
+                runner,
+                "dashboard",
+                &session,
+                string(&data["message"]),
+                true,
+            )?))
+        }
         ["api", "reports", "settings"] => Ok(ok(crate::reports::settings(
             &runner.save(crate::reports::patch(data)?)?,
         ))),
