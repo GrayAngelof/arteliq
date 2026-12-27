@@ -1,0 +1,124 @@
+{
+  "agent_env": {
+    "pass": []
+  },
+  "backoff_base_s": 10,
+  "budgets": {
+    "max_attempts": 4,
+    "max_audit_rounds": 0,
+    "max_hours": 0,
+    "max_parallel": 3,
+    "max_replans": 3,
+    "max_total_tokens": 0,
+    "max_turns_per_run": 40,
+    "min_call_tokens": 4096
+  },
+  "claude_code": {
+    "max_resumes": 3,
+    "model": "sonnet",
+    "permission_mode": "bypassPermissions",
+    "timeout_s": 2400
+  },
+  "effort": {
+    "auditor": "medium",
+    "concierge": "low",
+    "intake": "low",
+    "librarian": "low",
+    "manager": "high",
+    "planner": "high",
+    "refiner": "low",
+    "reviewer": "medium",
+    "worker": "high"
+  },
+  "embeddings": {
+    "backend": "auto",
+    "dim": 768
+  },
+  "evolve": {
+    "auto_resume": true,
+    "runtimes": []
+  },
+  "fallbacks": true,
+  "gate_timeout_s": 900,
+  "gates": {
+    "policy": "enforce"
+  },
+  "heartbeat_stale_s": 900,
+  "isolation": {
+    "worktrees": false
+  },
+  "max_tokens": 16000,
+  "models": {
+    "default": "claude-opus-5-5"
+  },
+  "openai_compat": {
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "base_url": "https://api.deepseek.com/v1"
+  },
+  "plugins": [],
+  "provider": "anthropic",
+  "provider_by_role": {},
+  "providers": {},
+  "roles": {
+    "adaptive": false,
+    "easy_max_tasks": 2,
+    "easy_max_tool_calls": 15,
+    "skip_on_easy": true
+  },
+  "runtime": "auto",
+  "runtime_by_role": {},
+  "sandbox": {
+    "gates": true,
+    "mode": "auto",
+    "network": true,
+    "require": true,
+    "temp": true,
+    "writable": []
+  },
+  "skills": {
+    "archive_after_days": 90,
+    "review_after_tool_calls": 5,
+    "stale_after_days": 30
+  },
+  "tiers": {
+    "degrade_at": 0.9,
+    "enabled": true,
+    "expensive_budget_tokens": 600000,
+    "models": {
+      "claude_code": {
+        "cheap": "haiku",
+        "expensive": "opus",
+        "medium": "sonnet"
+      },
+      "codex": {},
+      "native": {
+        "cheap": "claude-haiku-5-5",
+        "expensive": "claude-opus-5-5",
+        "medium": "claude-sonnet-5-5"
+      }
+    },
+    "roles": {
+      "absorber": "medium",
+      "auditor": "medium",
+      "concierge": "cheap",
+      "curator": "cheap",
+      "doctor": "cheap",
+      "evolver": "medium",
+      "intake": "cheap",
+      "librarian": "cheap",
+      "manager": "expensive",
+      "planner": "expensive",
+      "refiner": "cheap",
+      "reviewer": "medium",
+      "tester": "medium",
+      "worker": "medium"
+    },
+    "simple_planner_on_medium": true
+  },
+  "tool_timeout_s": 300,
+  "web": {
+    "host": "0.0.0.0",
+    "remote": false,
+    "session_days": 30
+  }
+}

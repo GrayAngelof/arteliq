@@ -11,3 +11,5 @@ mutants/
 .coverage
 coverage.json
 /setup.cfg
+
+/target/

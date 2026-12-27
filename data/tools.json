@@ -1,0 +1,1326 @@
+{
+  "absorb_report": {
+    "description": "Submit the analysis of the source harness: features worth porting into Arteliq.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "features": {
+          "items": {
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "duplicates": {
+                "description": "id of a roadmap item that already covers it, if any",
+                "type": "string"
+              },
+              "expected": {
+                "type": "string"
+              },
+              "fit": {
+                "type": "number"
+              },
+              "mode": {
+                "description": "design if it changes a pillar or Arteliq's structure; evolve if it is a local, testable change",
+                "enum": [
+                  "evolve",
+                  "design"
+                ],
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "pillar": {
+                "description": "id of the pillar it touches, if any",
+                "type": "string"
+              },
+              "port_plan": {
+                "type": "string"
+              },
+              "source_files": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "target": {
+                "description": "Arteliq module to change",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "description",
+              "value",
+              "fit",
+              "port_plan"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "features"
+      ],
+      "type": "object"
+    },
+    "name": "absorb_report",
+    "roles": [
+      "absorber"
+    ],
+    "terminal": true
+  },
+  "audit_verdict": {
+    "description": "Deliver the goal audit. If anything required by the goal is missing or weak, set complete=false and list the missing work as new tasks.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "missing": {
+          "items": {
+            "properties": {
+              "assignee": {
+                "type": "string"
+              },
+              "body": {
+                "description": "what to do, inputs, expected outputs and where to put them",
+                "type": "string"
+              },
+              "checks": {
+                "description": "optional shell commands run in shared/ that must exit 0",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "criteria": {
+                "description": "independently checkable acceptance criteria",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "depends_on": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "description": "short unique id used in depends_on",
+                "type": "string"
+              },
+              "priority": {
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "title",
+              "body",
+              "assignee",
+              "criteria"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "run": {
+          "description": "how the owner starts the result locally, if it is a service or app: command (use {port} for the port) and url_path",
+          "properties": {
+            "command": {
+              "type": "string"
+            },
+            "url_path": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "complete",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "name": "audit_verdict",
+    "roles": [
+      "auditor"
+    ],
+    "terminal": true
+  },
+  "bash": {
+    "description": "Run a shell command in your workspace (cwd). $ARTEL_SHARED is the project's shared deliverables directory. Returns exit code and output. Use it to build, test, inspect and produce evidence.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "name": "bash",
+    "roles": [
+      "worker",
+      "reviewer",
+      "auditor",
+      "evolver",
+      "absorber"
+    ],
+    "terminal": false
+  },
+  "board_view": {
+    "description": "View the kanban board, or one task in detail (results, criteria, comments).",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "board_view",
+    "roles": [
+      "worker",
+      "reviewer",
+      "auditor",
+      "manager",
+      "refiner"
+    ],
+    "terminal": false
+  },
+  "chat_reply": {
+    "description": "Deliver the answer to the owner (Russian), the actions to run (only if the owner asked) and the projects/tasks you mention.",
+    "input_schema": {
+      "properties": {
+        "actions": {
+          "items": {
+            "properties": {
+              "goal": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              },
+              "task_id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "answer_task",
+                  "resume_project",
+                  "start_goal",
+                  "start_result",
+                  "stop_project",
+                  "stop_result"
+                ],
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "refs": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "slug": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "project",
+                  "task",
+                  "file"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "slug"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "reply": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reply"
+      ],
+      "type": "object"
+    },
+    "name": "chat_reply",
+    "roles": [
+      "concierge"
+    ],
+    "terminal": true
+  },
+  "diagnosis_report": {
+    "description": "Deliver the diagnosis: the actual cause (Russian), who fixes it (artel / owner / provider / unknown), concrete steps for the person, the evidence line, your confidence 0..1.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "cause": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "who": {
+          "enum": [
+            "artel",
+            "owner",
+            "provider",
+            "unknown"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "cause",
+        "who",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "name": "diagnosis_report",
+    "roles": [
+      "doctor"
+    ],
+    "terminal": true
+  },
+  "edit_file": {
+    "description": "Replace one exact, unique occurrence of `old` with `new` in a file.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "new": {
+          "type": "string"
+        },
+        "old": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "old",
+        "new"
+      ],
+      "type": "object"
+    },
+    "name": "edit_file",
+    "roles": [
+      "worker"
+    ],
+    "terminal": false
+  },
+  "harness_edit": {
+    "description": "Apply one small, evidence-backed edit to harness state. target: prompt_notes (shared guidance for every agent in this project) or worker_rules (one worker's RULES.md; set worker).",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "append",
+            "replace"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "enum": [
+            "prompt_notes",
+            "worker_rules"
+          ],
+          "type": "string"
+        },
+        "worker": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "content",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "name": "harness_edit",
+    "roles": [
+      "refiner"
+    ],
+    "terminal": false
+  },
+  "list_files": {
+    "description": "List files under a directory (workspace-relative or shared/).",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "depth": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_files",
+    "roles": [
+      "worker",
+      "reviewer",
+      "auditor",
+      "evolver",
+      "absorber",
+      "librarian",
+      "refiner",
+      "manager",
+      "doctor"
+    ],
+    "terminal": false
+  },
+  "memory_write": {
+    "description": "Persist a durable note to your MEMORY.md (facts, decisions, lessons about this project). mode=append (default) or replace.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "append",
+            "replace"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "name": "memory_write",
+    "roles": [
+      "worker"
+    ],
+    "terminal": false
+  },
+  "portfolio": {
+    "description": "All projects, compact: status, stage, done/total, what waits for the owner, spend.",
+    "input_schema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "portfolio",
+    "roles": [
+      "concierge"
+    ],
+    "terminal": false
+  },
+  "project_brief": {
+    "description": "One project: summary, its tasks (id, status, last comment) and the result's state.",
+    "input_schema": {
+      "properties": {
+        "slug": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "type": "object"
+    },
+    "name": "project_brief",
+    "roles": [
+      "concierge"
+    ],
+    "terminal": false
+  },
+  "propose_hypotheses": {
+    "description": "Submit improvement hypotheses for Arteliq, each tied to diagnosed evidence.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "hypotheses": {
+          "items": {
+            "properties": {
+              "expected": {
+                "description": "which metric moves and why",
+                "type": "string"
+              },
+              "files": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "plan": {
+                "description": "concrete code changes and tests",
+                "type": "string"
+              },
+              "rationale": {
+                "description": "the evidence and the weakness",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "rationale",
+              "plan",
+              "expected"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "hypotheses"
+      ],
+      "type": "object"
+    },
+    "name": "propose_hypotheses",
+    "roles": [
+      "evolver"
+    ],
+    "terminal": true
+  },
+  "read_file": {
+    "description": "Read a text file. Paths: workspace-relative, or shared/<path> for project deliverables.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "read_file",
+    "roles": [
+      "worker",
+      "reviewer",
+      "auditor",
+      "evolver",
+      "absorber",
+      "librarian",
+      "refiner",
+      "manager",
+      "doctor"
+    ],
+    "terminal": false
+  },
+  "refine_done": {
+    "description": "Finish refinement with a summary of edits made.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "type": "object"
+    },
+    "name": "refine_done",
+    "roles": [
+      "refiner"
+    ],
+    "terminal": true
+  },
+  "replan_decision": {
+    "description": "Decide how to unstick a task: retry (with guidance), reassign (to an existing or new worker), split (into subtasks), cancel (not needed for the goal), escalate (human required).",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "retry",
+            "reassign",
+            "split",
+            "cancel",
+            "escalate"
+          ],
+          "type": "string"
+        },
+        "assignee": {
+          "type": "string"
+        },
+        "checks": {
+          "description": "New shell checks for the task; honoured only when its gates failed because of the environment (a missing tool, sandbox or proxy), never for bad work.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "guidance": {
+          "type": "string"
+        },
+        "new_worker": {
+          "properties": {
+            "effort": {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "rules": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "skills": {
+              "description": "library skills to preload",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "soul": {
+              "description": "personality, values, standards — who this bot is",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "role",
+            "soul"
+          ],
+          "type": "object"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "subtasks": {
+          "items": {
+            "properties": {
+              "assignee": {
+                "type": "string"
+              },
+              "body": {
+                "description": "what to do, inputs, expected outputs and where to put them",
+                "type": "string"
+              },
+              "checks": {
+                "description": "optional shell commands run in shared/ that must exit 0",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "criteria": {
+                "description": "independently checkable acceptance criteria",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "depends_on": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "description": "short unique id used in depends_on",
+                "type": "string"
+              },
+              "priority": {
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "title",
+              "body",
+              "assignee",
+              "criteria"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "action",
+        "rationale"
+      ],
+      "type": "object"
+    },
+    "name": "replan_decision",
+    "roles": [
+      "manager"
+    ],
+    "terminal": true
+  },
+  "result_status": {
+    "description": "Whether the project's result is runnable and running, its address.",
+    "input_schema": {
+      "properties": {
+        "slug": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "type": "object"
+    },
+    "name": "result_status",
+    "roles": [
+      "concierge"
+    ],
+    "terminal": false
+  },
+  "review_done": {
+    "description": "Finish the skill review with a one-paragraph summary of what changed (or 'Nothing to save').",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "type": "object"
+    },
+    "name": "review_done",
+    "roles": [
+      "librarian"
+    ],
+    "terminal": true
+  },
+  "review_verdict": {
+    "description": "Deliver the review verdict. Pass only if every criterion is verifiably met.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "checks_cover_criteria": {
+          "description": "only when the brief has <checks_rewritten> asking for confirmation: true = the new checks verify the criteria; without it the task cannot be accepted",
+          "type": "boolean"
+        },
+        "failed_criteria": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "feedback": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "passed",
+        "feedback"
+      ],
+      "type": "object"
+    },
+    "name": "review_verdict",
+    "roles": [
+      "reviewer"
+    ],
+    "terminal": true
+  },
+  "search": {
+    "description": "Find code, docs or results by what they do or mean, not only by exact words (e.g. 'where are provider limits handled'); returns file:line ranges with snippets. For code, phrase the query in the code's language (usually English). kind: code | search | qa.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "code",
+            "search",
+            "qa"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "top": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "search",
+    "roles": [
+      "worker",
+      "reviewer",
+      "auditor",
+      "evolver",
+      "absorber",
+      "librarian",
+      "refiner",
+      "manager",
+      "auditor",
+      "doctor"
+    ],
+    "terminal": false
+  },
+  "skill_manage": {
+    "description": "Create or improve a skill. Actions: create (content = full SKILL.md with frontmatter name+description), patch (exact old->new; skill_view it first), write_file (support file under references/, scripts/, templates/ or assets/), archive. Only agent-created, unpinned skills are writable.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "create",
+            "patch",
+            "write_file",
+            "archive"
+          ],
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "new": {
+          "type": "string"
+        },
+        "old": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "skill_manage",
+    "roles": [
+      "worker",
+      "librarian"
+    ],
+    "terminal": false
+  },
+  "skill_view": {
+    "description": "Load a skill's SKILL.md (or one of its support files via file_path) before doing a task it covers.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "file_path": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "skill_view",
+    "roles": [
+      "worker",
+      "reviewer",
+      "auditor",
+      "librarian",
+      "refiner",
+      "manager",
+      "planner",
+      "evolver",
+      "absorber"
+    ],
+    "terminal": false
+  },
+  "skills_list": {
+    "description": "List skills in the shared library; with a query, the ones matching it by keyword and by meaning.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "skills_list",
+    "roles": [
+      "worker",
+      "reviewer",
+      "auditor",
+      "librarian",
+      "refiner",
+      "manager",
+      "planner",
+      "evolver",
+      "absorber"
+    ],
+    "terminal": false
+  },
+  "spend": {
+    "description": "Spend per project and the provider limits in force.",
+    "input_schema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "spend",
+    "roles": [
+      "concierge"
+    ],
+    "terminal": false
+  },
+  "submit_contract": {
+    "description": "Submit the task contract made from the person's request (intake).",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "complexity": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "type": "string"
+        },
+        "constraints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deliverables": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "objective": {
+          "type": "string"
+        },
+        "open_questions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "out_of_scope": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "success_criteria": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "objective",
+        "deliverables",
+        "success_criteria"
+      ],
+      "type": "object"
+    },
+    "name": "submit_contract",
+    "roles": [
+      "intake"
+    ],
+    "terminal": true
+  },
+  "submit_plan": {
+    "description": "Submit the project plan: the worker roster and the task DAG.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "project_name": {
+          "type": "string"
+        },
+        "tasks": {
+          "items": {
+            "properties": {
+              "assignee": {
+                "type": "string"
+              },
+              "body": {
+                "description": "what to do, inputs, expected outputs and where to put them",
+                "type": "string"
+              },
+              "checks": {
+                "description": "optional shell commands run in shared/ that must exit 0",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "criteria": {
+                "description": "independently checkable acceptance criteria",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "depends_on": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "description": "short unique id used in depends_on",
+                "type": "string"
+              },
+              "priority": {
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "title",
+              "body",
+              "assignee",
+              "criteria"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "workers": {
+          "items": {
+            "properties": {
+              "effort": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              },
+              "rules": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "skills": {
+                "description": "library skills to preload",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "soul": {
+                "description": "personality, values, standards — who this bot is",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "soul"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "project_name",
+        "workers",
+        "tasks"
+      ],
+      "type": "object"
+    },
+    "name": "submit_plan",
+    "roles": [
+      "planner"
+    ],
+    "terminal": true
+  },
+  "task_block": {
+    "description": "Declare a hard blocker you cannot work around, with host-observable proof. Set needs_human only for access/credentials/decisions only a human can provide.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "type": "string"
+        },
+        "needs_human": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "name": "task_block",
+    "roles": [
+      "worker"
+    ],
+    "terminal": true
+  },
+  "task_comment": {
+    "description": "Post a comment on a task (yours by default): progress, handoff notes, questions for teammates.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "name": "task_comment",
+    "roles": [
+      "worker",
+      "manager"
+    ],
+    "terminal": false
+  },
+  "task_lookup": {
+    "description": "One task: body, result, last comments.",
+    "input_schema": {
+      "properties": {
+        "slug": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug",
+        "task_id"
+      ],
+      "type": "object"
+    },
+    "name": "task_lookup",
+    "roles": [
+      "concierge"
+    ],
+    "terminal": false
+  },
+  "task_submit": {
+    "description": "Submit your task for review once EVERY acceptance criterion is met. `evidence` must contain real proof (command output, test results, file listings). Reviewers verify independently.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "description": "Use shared/path/to/file or absolute paths.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "name": "task_submit",
+    "roles": [
+      "worker"
+    ],
+    "terminal": true
+  },
+  "tool_install": {
+    "description": "Make a missing program available (ripgrep `rg`, `jq`, `gh`, `uv`, pandoc ...). Arteliq installs it itself: a checksum-verified release binary, else conda-forge, else a system package. Returns the program's path, or why it could not be installed; then use the path or run the program by name. `reason` is logged.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "tool_install",
+    "roles": [
+      "worker",
+      "tester",
+      "manager"
+    ],
+    "terminal": false
+  },
+  "write_file": {
+    "description": "Create or overwrite a file. Put deliverables under shared/ so teammates and reviewers see them.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "type": "object"
+    },
+    "name": "write_file",
+    "roles": [
+      "worker"
+    ],
+    "terminal": false
+  }
+}
