@@ -22,5 +22,6 @@ pub mod retrieval;
 pub mod routing;
 pub mod sandbox;
 pub mod skills;
+pub mod tools;
 pub mod workspace;
 pub mod worktree;
