@@ -235,6 +235,57 @@ mod tests {
         }
     }
     #[test]
+    fn resumed_spend_adds_only_the_increment_in_each_counter() {
+        let mut total = Usage {
+            input_tokens: 10,
+            output_tokens: 4,
+            cached: 45,
+            cost_usd: 0.75,
+        };
+        let resumed = Usage {
+            input_tokens: 27,
+            output_tokens: 13,
+            cached: 130,
+            cost_usd: 1.25,
+        };
+        let charge = resumed.delta(total).expect("monotone session counters");
+        assert_eq!(
+            charge,
+            Usage {
+                input_tokens: 17,
+                output_tokens: 9,
+                cached: 85,
+                cost_usd: 0.5,
+            }
+        );
+        assert_eq!(charge.counted(), 26);
+        total.add(charge);
+        assert_eq!(total, resumed);
+        total.add(resumed.delta(total).unwrap());
+        assert_eq!(total, resumed, "repeated counter reports must be free");
+        let corrected = Usage {
+            cost_usd: 1.0,
+            ..resumed
+        };
+        assert_eq!(corrected.delta(total), Some(Usage::default()));
+        assert!(
+            Usage {
+                input_tokens: 26,
+                ..resumed
+            }
+            .delta(total)
+            .is_none()
+        );
+        assert!(
+            Usage {
+                output_tokens: 12,
+                ..resumed
+            }
+            .delta(total)
+            .is_none()
+        );
+    }
+    #[test]
     fn outstanding_slots_block_admission_and_settle_once() -> Result<()> {
         let d = tempfile::tempdir()?;
         let cfg = Config::at(d.path().to_owned(), None)?
