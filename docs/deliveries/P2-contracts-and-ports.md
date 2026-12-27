@@ -1,3 +1,5 @@
+> **Архив.** Документ описывает исследования или планы до перехода на Rust. Для старых ссылок откройте [снимок исходников вместе с документом](https://github.com/MisterReds/arteliq/blob/e74897061bdf20150f5e43d29a97460bbffa430e/docs/deliveries/P2-contracts-and-ports.md). Текущая реализация описана в [архитектуре](../ARCHITECTURE.md).
+
 # Delivery 2: contracts and ports
 
 Source: docs/SPEC.md §6 П2, docs/TARGET_ARCHITECTURE.md §3 (ports) and §6 (schemas), SPEC §10 defects б and в.

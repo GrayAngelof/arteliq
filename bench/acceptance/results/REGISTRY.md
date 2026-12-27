@@ -1,3 +1,5 @@
+> Historical measurements on the versions named below. The Rust 0.2.0 release has its own [verification procedure](../../../docs/SPEC.md).
+
 # Acceptance results registry
 
 One row per acceptance run. Raw results live on the branch named in "Source"; values are copied verbatim,

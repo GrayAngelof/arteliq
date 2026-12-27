@@ -1,43 +1,32 @@
-# Path grants
+# Доступ к файлам
 
-Every file tool resolves its path through `ToolContext.resolve`, which checks the path against the role's grants
-(`artel/tooling.py`, `effective_grants`). The project page shows the effective grants ("Доступ к путям").
+[Файловые инструменты](../src/tools/files.rs) сверяют путь с правами роли. Правила для команд оболочки описаны [отдельно](policy.md).
 
-## Defaults
+## Что доступно по умолчанию
 
-- **write**: the role's workspace and the project `shared/` directory.
-- **read**: everything writable, plus the project root and the `--ref` directories.
-- **refs** are always read-only, even if listed under `write`.
-- Roles `planner`, `reviewer`, `auditor`, `manager`, `evolver`, `absorber` get no write grants.
+- Рабочий каталог роли и каталог результата доступны для чтения. Воркер может записывать изменения в эти каталоги. В режиме Git worktree результатом для воркера служит его рабочее дерево.
+- Роли `planner`, `reviewer`, `auditor`, `manager`, `evolver`, `absorber`, `doctor`, `intake`, `concierge`, `librarian` и `refiner` не получают прав записи через файловые инструменты.
+- У воркера и ревьюера нет общего права чтения всего служебного каталога проекта. Другие роли могут читать его. Пути `--ref` доступны только для чтения.
+- Защищены настройки, библиотека навыков, файлы состояния менеджера и служебные каталоги. Произвольная выдача родительского каталога может открыть лишние данные для чтения.
 
-## Overrides
+## Дополнительные пути
 
-Add a `grants` mapping to the project config or to the project meta (`project.json`). It only adds paths; a write
-grant also grants read. Relative paths are relative to the project root.
+Добавьте `grants` в конфигурацию проекта. Менеджер также читает эту секцию из `project.json`. Расширения складываются, относительные пути отсчитываются от служебного каталога проекта. Каталоги должны существовать.
 
 ```yaml
 grants:
   read: [../datasets]
-  write: [../out]
   roles:
     worker:
-      write: [../scratch]
+      write: [../out]
 ```
 
-`roles.<role>` entries apply only to that role.
+Права записи добавляют чтение. Ограничения для ролей без записи и защищённых путей сохраняются.
 
-## Runtime mapping
+## Внешние клиенты
 
-- Built-in tools: `ToolContext.resolve(path, write=...)` for every read, write and edit.
-- Codex: the sandbox is `read-only` when there are no write grants; otherwise one `--add-dir` per write grant
-  (never refs).
-- Claude Code: `--add-dir` for every read and write grant; without write grants the write tools are
-  listed in `--disallowedTools`.
+[Запуск клиента](../src/agent/launch.rs) учитывает возможности конкретного инструмента.
 
-## Denial
-
-A refused access returns a tool error that names the grant:
-
-```
-write to '/etc/x' denied: not in write grants ['<workspace>', '<shared>']; use a workspace-relative path or shared/...
-```
+- Для воркера в `workspace-write` Codex получает дополнительные каталоги записи через `--add-dir`. Для проверяющего используется отдельный временный каталог с `workspace-write` без дополнительных каталогов записи.
+- Claude Code получает пути через `--add-dir`. Для проверяющих отключаются инструменты редактирования файлов.
+- Права инструментов Arteliq не ограничивают все действия внешних программ. Проверяйте настройки самих клиентов, песочницу и права системного пользователя. Для недоверенных исходников используйте отдельное окружение.

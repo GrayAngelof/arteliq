@@ -1,3 +1,5 @@
+> **Архив.** Документ описывает исследования или планы до перехода на Rust. Для старых ссылок откройте [снимок исходников вместе с документом](https://github.com/MisterReds/arteliq/blob/e74897061bdf20150f5e43d29a97460bbffa430e/docs/deliveries/P3-agent-port.md). Текущая реализация описана в [архитектуре](../ARCHITECTURE.md).
+
 # Delivery 3: AgentPort — one agent loop, thin codecs
 
 Source: docs/SPEC.md §6 П3 and §10 (defects а, б, в); docs/TARGET_ARCHITECTURE.md §3 (AgentPort);

@@ -1,22 +1,9 @@
-# Project instruction files (AGENTS.md)
+# Инструкции репозитория
 
-Arteliq reads the de-facto standard instruction files used by Codex, Claude Code, Gemini CLI and Cline and puts
-them into agent prompts. Discovery is adapted from Codex (openai/codex, Apache-2.0).
+[Поиск инструкций](../src/project.rs) начинается в рабочем каталоге и поднимается до ближайшего каталога с `.git` включительно. Вне репозитория проверяется только рабочий каталог. Подход основан на механизме Codex (openai/codex, Apache-2.0).
 
-## Discovery order
-Starting at the project work directory (`shared/`) and walking up to the repository root (the directory holding
-`.git`; with no repository only the work directory itself is checked), the **nearest** directory containing one
-wins. In a directory the priority is `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.clinerules` (file, or a directory
-of rule files). Only one file is used.
+В каждом каталоге по порядку проверяются `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` и `.clinerules`. Выбирается ближайший непустой источник. Если `.clinerules` — каталог, его обычные нескрытые файлы объединяются по имени. Текст ограничен 32 000 байтами с отметкой об усечении.
 
-## Size cap
-The content is capped at 16 KiB; longer files are cut and end with a truncation marker.
+[Общий шаблон](../src/prompts.rs) передаёт инструкции как данные проекта планировщику, воркеру, ревьюеру, аудитору и менеджеру. Правило применяется и к внешним клиентам. Сами клиенты могут дополнительно загружать свои правила.
 
-## Runtime behavior
-The text is injected, framed as untrusted project data, into the planner, worker, reviewer and auditor system
-prompts, but only for roles running on the `native` runtime. CLI runtimes (`claude_code`, `codex`, ...) read these
-files themselves, so nothing is duplicated for them.
-
-## Dashboard
-The project page shows the chosen file path (and a note if it was truncated). It is hidden when no file exists.
-The value is stored in project meta as `instructions_file` / `instructions_truncated`.
+При чтении из общего каталога в метаданных проекта записываются `instructions_file` и `instructions_truncated`. Изучите сторонние инструкции перед запуском проекта. Текст из репозитория не заменяет настройки доступа.
