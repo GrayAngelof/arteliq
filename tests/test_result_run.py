@@ -394,6 +394,41 @@ def test_pidfile_removed_when_child_exits_and_on_stop(project):
         r.stop_all()
 
 
+@pytest.mark.parametrize(("exit_code", "replacement"), [(0, False), (1, False), (1, True)])
+def test_exit_during_url_publication_keeps_only_replacement_pid(tmp_path, monkeypatch, exit_code, replacement):
+    from types import SimpleNamespace
+
+    import artel.result_run as rr
+
+    runner = ResultRunner()
+    pidfile = tmp_path / "run.pid"
+    record = {"pid": 73, "port": 4010}
+    other = {"pid": 74, "port": 4012}
+    proc = SimpleNamespace(pid=73, returncode=None)
+    proc.poll = lambda: proc.returncode
+    live = rr._Live(proc=proc, port=4010, spec={})
+    publish = rr.write_pidfile
+    publish(pidfile, record)
+
+    def exit_then_publish(path, updated):
+        # The watcher reaps the process and removes its first record just before the URL replaces it.
+        proc.returncode = exit_code
+        runner._drop_pidfile(path, proc.pid)
+        assert not path.exists()
+        publish(path, updated)
+        assert json.loads(path.read_text())["url"] == "http://127.0.0.1:4011"
+        if replacement:
+            publish(path, other)
+
+    monkeypatch.setattr(rr, "write_pidfile", exit_then_publish)
+    runner._announce(live, pidfile, record, ("http://127.0.0.1:4011", 4011))
+    assert proc.returncode == exit_code
+    if replacement:
+        assert json.loads(pidfile.read_text()) == other
+    else:
+        assert not pidfile.exists()
+
+
 def test_concurrent_start_is_busy(project, monkeypatch):
     (project.shared / "index.html").write_text("x")
     r = ResultRunner(DEFAULT_CONFIG)

@@ -433,6 +433,9 @@ class ResultRunner:
         live.url += spec.get("url_path", "") if spec.get("url_path", "").startswith("/") else ""
         if proc.poll() is None:
             write_pidfile(pidfile, {**record, "port": live.port, "url": live.url})
+            # The watcher can reap the child and unlink its first record during the atomic replacement.
+            if proc.poll() is not None:
+                self._drop_pidfile(pidfile, proc.pid)
 
     def _start(self, project) -> dict:
         spec = run_spec(project)
