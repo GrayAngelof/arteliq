@@ -266,10 +266,18 @@ impl Context {
                     component(prog) && !string(&a["reason"]).trim().is_empty(),
                     "Program and reason are required"
                 );
+                ensure!(
+                    crate::provision::known(prog),
+                    "Program is not in the approved catalogue"
+                );
                 self.event("tool/install_requested", a.clone())?;
-                let path = crate::routing::resolve(&self.p.config, prog).with_context(|| {
-                    format!("{prog} not installed. Record a blocker if it is required")
-                })?;
+                let path = crate::provision::ensure_tool(
+                    &self.p.config,
+                    prog,
+                    string(&a["reason"]),
+                    Some(&self.p.log),
+                    &self.stop,
+                )?;
                 Ok(path.display().to_string())
             }
             _ => bail!("Unknown tool {name}"),

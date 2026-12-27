@@ -57,9 +57,15 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    /// Manage executables used in task checks.
+    Tools {
+        #[arg(default_value="list",value_parser=["list","install","remove"])]
+        action: String,
+        name: Option<String>,
+    },
     /// Connect agent clients, select models or route specific roles.
     Providers {
-        #[arg(default_value="status",value_parser=["status","use","model","models","login","logout","disable","enable","unlimit"])]
+        #[arg(default_value="status",value_parser=["status","use","model","models","install","uninstall","test-search","login","logout","disable","enable","unlimit"])]
         action: String,
         #[arg(default_value = "codex")]
         name: String,
@@ -323,6 +329,18 @@ fn metrics(p: &Project, target: Option<&str>, as_json: bool) -> Result<()> {
 impl Core {
     pub fn execute(self, cfg: Config, as_json: bool) -> Result<u8> {
         match self {
+            Self::Tools { action, name } => {
+                use arteliq::provision;
+                let name = name.as_deref().unwrap_or("");
+                let result = match action.as_str() {
+                    "install" => {
+                        json!({"ok":true,"path":provision::ensure_tool(&cfg,name,"Requested by owner",None,&interrupts()?)?})
+                    }
+                    "remove" => provision::remove(&cfg, name, &interrupts()?)?,
+                    _ => provision::installed(&cfg)?,
+                };
+                print_json(&result)?;
+            }
             Self::Providers {
                 action,
                 name,
@@ -615,6 +633,11 @@ fn providers(
         name
     };
     let mut out = match action {
+        "install" => prov::install(cfg, if rt == "claude_code" { "claude" } else { rt }, &|s| {
+            eprintln!("{s}")
+        })?,
+        "uninstall" => prov::uninstall(cfg, if rt == "claude_code" { "claude" } else { rt })?,
+        "test-search" => prov::test_search(cfg),
         "login" => {
             let status = prov::login_command(cfg, rt)?.status()?;
             return Ok(if status.success() { 0 } else { 1 });

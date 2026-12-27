@@ -138,11 +138,12 @@ fn collect_env(
         .filter(|d| d.is_dir())
         .chain(out.get(&path_key).into_iter().flat_map(env::split_paths))
         .chain(
-            [cfg.home.join("tools/conda/bin")]
+            crate::provision::conda_dirs(cfg)
                 .into_iter()
                 .filter(|d| d.is_dir()),
         );
-    if let Ok(path) = env::join_paths(dirs) {
+    let mut present = HashSet::new();
+    if let Ok(path) = env::join_paths(dirs.filter(|p| present.insert(p.clone()))) {
         out.insert(path_key, path);
     }
     out

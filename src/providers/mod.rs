@@ -222,3 +222,5 @@ mod tests {
         Ok(())
     }
 }
+mod install;
+pub use install::{Installer, install, uninstall};

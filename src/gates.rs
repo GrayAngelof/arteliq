@@ -56,6 +56,7 @@ pub fn run(p: &Project, dir: &Path, t: &Json, stop: &Stop) -> Result<Vec<Json>> 
     if checks.is_empty() {
         return Ok(vec![]);
     }
+    crate::provision::prepare(p, &checks, stop);
     let id = string(&t["id"]);
     workspace::access(dir, true, || {
         let snapshot = Snapshot::take(dir, &p.root.join("harness/objects"))?;

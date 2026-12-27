@@ -162,7 +162,15 @@ pub fn resolve(c: &Config, name: &str) -> Option<PathBuf> {
     {
         return Some(b);
     }
-    which(name)
+    which(name).or_else(|| {
+        if component(name) {
+            crate::provision::conda_dirs(c)
+                .iter()
+                .find_map(|d| which(d.join(name).to_str()?))
+        } else {
+            None
+        }
+    })
 }
 pub fn binary(c: &Config, rt: &str) -> Option<PathBuf> {
     resolve(

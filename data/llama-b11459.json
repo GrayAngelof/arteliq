@@ -1,0 +1,8 @@
+{
+  "llama-b11459-bin-macos-arm64.tar.gz": "04cd4ab4fd748af1abc02d8d1759b55121141a377c97c297192e9608de2e8c4e",
+  "llama-b11459-bin-macos-x64.tar.gz": "60324b4be8194dcd7e75de204fe6c15cd409f96956417b9edf8ec0548518307a",
+  "llama-b11459-bin-ubuntu-arm64.tar.gz": "d0cb5dbd38c3ec0ea1e8d3db23cd57c34438edc1f7e1877256ea2e1b9fd4a32c",
+  "llama-b11459-bin-ubuntu-x64.tar.gz": "90a33b328164667853e235d7061ce627dcd684c9651d80bfd69d764484d5f1a7",
+  "llama-b11459-bin-win-cpu-arm64.zip": "02d015b105331062719cb486e66b340e5c820d63f9829c64ff2c6ab3ea5b18f0",
+  "llama-b11459-bin-win-cpu-x64.zip": "3aeb34d2a64eddb10bbe2f022834d5d7428f03103380b110c33d521bbf11a637"
+}

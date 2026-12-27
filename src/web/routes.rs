@@ -63,7 +63,7 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
             let mut data = crate::providers::overview(&cfg);
             merge(
                 &mut data,
-                json!({"codex_login":app.codex.state(),"claude_login":app.claude.state()}),
+                json!({"installs":app.installer.state(),"codex_login":app.codex.state(),"claude_login":app.claude.state()}),
             );
             Ok(ok(data))
         }
@@ -174,6 +174,13 @@ pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
     let data = &r.body;
     let cfg = runner.config();
     match path {
+        ["api", "providers", "install", name] => Ok(ok(app.installer.start(cfg, name)?)),
+        ["api", "providers", "uninstall", name] => {
+            if !runner.active().is_empty() || app.installer.state()[*name]["phase"] == "running" {
+                return Ok(fail(409, "Дождитесь окончания работы"));
+            }
+            Ok(ok(crate::providers::uninstall(&cfg, name)?))
+        }
         ["api", "providers", "routing"] => {
             let c = runner.save(crate::providers::route_patch(&cfg, data)?)?;
             routing::invalidate();
