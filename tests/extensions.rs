@@ -15,6 +15,9 @@ use std::{
 };
 fn rpc(msg: &Json) -> Json {
     let res = match msg["method"].as_str().unwrap_or_default() {
+        "arteliq/event" => {
+            json!({"deny":msg["params"]["data"]["name"]=="bash","reason":"no shell"})
+        }
         "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
         "tools/list" if msg["params"]["cursor"].is_null() => {
             json!({"tools":[{"name":"say.hi","inputSchema":{"properties":{"msg":{"type":"string"}},"required":["msg"]}},{"name":"say_hi"}],"nextCursor":"more"})
@@ -40,7 +43,12 @@ fn rpc(msg: &Json) -> Json {
 }
 #[test]
 fn stdio_helper() {
-    if std::env::var("ARTEL_TEST_RPC").is_err() {
+    if std::env::var("ARTEL_TEST_RPC").is_err()
+        && !std::env::current_exe()
+            .unwrap()
+            .file_stem()
+            .is_some_and(|s| s.len() == 64)
+    {
         return;
     }
     println!();
@@ -177,5 +185,57 @@ fn streamable_http_keeps_session_and_never_logs_headers() -> Result<()> {
     assert!(!json!(ctx.p.log.all()?).to_string().contains("local-demo"));
     drop(ctx);
     t.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
+fn native_package_lifecycle_and_event_veto() -> Result<()> {
+    use arteliq::{extensions::packages, util::*};
+    use std::fs;
+    let d = tempfile::tempdir()?;
+    let root = d.path().join("home");
+    let c = Config::at(root.clone(), None)?;
+    let package = d.path().join("src");
+    fs::create_dir_all(&package)?;
+    let dest = package.join(format!("service{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(std::env::current_exe()?, &dest)?;
+    let manifest = package.join("arteliq-plugin.json");
+    write_json(
+        &manifest,
+        &json!({"name":"local","version":"1.0.0","abi":"arteliq-mcp-1","binary":"service",
+        "allow":["worker"],"permissions":["tools","events","intercept"],"events":["before_tool"],"tools":["say.hi"],"args":["--exact","stdio_helper","--nocapture"]}),
+    )?;
+    let entry = packages::install(&c, package.to_str().unwrap(), None)?;
+    assert_eq!(entry["enabled"], false);
+    assert!(packages::install(&c, package.to_str().unwrap(), None).is_err());
+    assert!(
+        !connect(&root, json!({}), "worker")?
+            .names
+            .iter()
+            .any(|n| n.starts_with("mcp__"))
+    );
+    assert_eq!(packages::action(&c, "local", "enable")?["enabled"], true);
+    {
+        let mut ctx = connect(&root, json!({}), "worker")?;
+        let name = "mcp__pkg-local__say_hi";
+        assert!(ctx.names.contains(&name.to_owned()));
+        assert!(!ctx.names.iter().any(|s| s.ends_with("__change")));
+        let r = ctx.call(name, json!({"msg":"hi"}))?;
+        assert!(r.text.contains("hi"), "{}", r.text);
+        let r = ctx.call("bash", json!({"command":"true"}))?;
+        assert!(r.is_error && r.text.contains("veto"), "{}", r.text);
+    }
+    assert_eq!(packages::action(&c, "local", "disable")?["enabled"], false);
+    assert_eq!(packages::action(&c, "local", "update")?["enabled"], false);
+    let binary = root.join("plugins/native/local").join(format!(
+        "{}{}",
+        string(&entry["sha256"]),
+        std::env::consts::EXE_SUFFIX
+    ));
+    fs::write(&binary, "changed")?;
+    assert!(packages::action(&c, "local", "enable").is_err());
+    packages::action(&c, "local", "remove")?;
+    assert!(dest.is_file());
+    assert!(!binary.exists());
     Ok(())
 }

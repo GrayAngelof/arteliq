@@ -1,6 +1,8 @@
 //! A single permission check and tool catalogue for external MCP services,
 //! including native plugin executables. CLI agents use the same private
 //! Arteliq bridge as built-in tools. Secrets never appear in CLI arguments.
+pub mod hooks;
+pub mod packages;
 mod rpc;
 use crate::{
     Json, Result, config::Config, contracts, events::redact, policy, process::Stop,
@@ -140,7 +142,10 @@ impl External {
         cwd: &Path,
         stop: &Stop,
     ) -> Result<Vec<String>> {
-        let all = servers(&p.config, role);
+        let mut all = servers(&p.config, role);
+        for (name, spec) in packages::managed(&p.config, role)? {
+            all.insert(name, spec);
+        }
         for (name, spec) in all.into_iter().take(16) {
             stop.check()?;
             let result = (|| -> Result<()> {

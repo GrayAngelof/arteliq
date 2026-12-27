@@ -57,6 +57,16 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    /// Install and manage native tool plugins. Installation alone does not run code.
+    Plugins {
+        #[arg(default_value="list",value_parser=["list","install","show","enable","disable","remove","update"])]
+        action: String,
+        target: Option<String>,
+        #[arg(short = 'y', long)]
+        yes: bool,
+        #[arg(long)]
+        enable: bool,
+    },
     /// Install this executable for the current user. Projects stay in ARTEL_HOME.
     Install {
         #[arg(long)]
@@ -403,6 +413,43 @@ impl Core {
         config: Option<&std::path::Path>,
     ) -> Result<u8> {
         match self {
+            Self::Plugins {
+                action,
+                target,
+                yes,
+                enable,
+            } => {
+                use arteliq::extensions::packages;
+                let name = target.as_deref().unwrap_or("");
+                let mut info = packages::action(
+                    &cfg,
+                    name,
+                    if action == "enable" { "show" } else { &action },
+                )?;
+                if action == "enable" || action == "install" && enable {
+                    eprintln!("{}", serde_json::to_string_pretty(&info)?);
+                    if !yes {
+                        eprint!(
+                            "Включить доверенный плагин с правами текущего пользователя? [y/N] "
+                        );
+                        let mut line = String::new();
+                        std::io::stdin().read_line(&mut line)?;
+                        if !matches!(
+                            line.trim().to_lowercase().as_str(),
+                            "yes" | "y" | "д" | "да"
+                        ) {
+                            return Ok(1);
+                        }
+                    }
+                    let id = if action == "install" {
+                        string(&info["name"])
+                    } else {
+                        name
+                    };
+                    info = packages::action(&cfg, id, "enable")?;
+                }
+                print_json(&info)?;
+            }
             Self::Install {
                 bin_dir,
                 port,

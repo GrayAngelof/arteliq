@@ -341,10 +341,24 @@ impl Engine {
             "provider":r.provider,"tier":out.tier,"turns":out.turns,"tool_calls":out.tool_calls,"usage":out.usage,"usage_missing":out.usage_missing,
             "terminal":out.name(),"error":out.error,"cost_usd":out.usage.cost_usd,"usd_known":r.runtime=="claude_code"&&!out.usage_missing&&out.usage.cost_usd>0.,
             "synthetic":r.provider=="scripted","duration_s":start.elapsed().as_secs_f64()}))?;
+        crate::extensions::hooks::note(
+            &p,
+            "agent_end",
+            json!({"role":role,"purpose":run.purpose,"task_id":task,"status":out.status,"usage":out.usage}),
+        );
         Ok(out)
     }
     fn execute(&self, run: &mut Invocation, r: &Route, out: &mut Outcome) -> Result<()> {
         run.ctx.extensions()?;
+        let p = &run.ctx.p;
+        for extra in crate::extensions::hooks::send(
+            &p.config,
+            Some(p),
+            "before_agent_start",
+            json!({"role":run.ctx.role,"purpose":run.purpose,"task_id":run.ctx.task_id(),"tools":run.ctx.names}),
+        )? {
+            run.system.push_str(&format!("\n{extra}"));
+        }
         if r.runtime != "native" {
             return subscription::execute(self, run, r, out);
         }

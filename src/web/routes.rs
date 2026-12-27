@@ -53,6 +53,7 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
         ["api", "version"] => Ok(ok(
             json!({"name":"arteliq","version":VERSION,"pid":std::process::id(),"remote":remote}),
         )),
+        ["api", "plugins"] => Ok(ok(crate::extensions::packages::overview(&cfg)?)),
         ["api", "update"] => {
             let mut v = runner.updater.status(&cfg, r.q("check") == "1")?;
             v["running_projects"] = json!(runner.active());
@@ -192,6 +193,33 @@ pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
     let data = &r.body;
     let cfg = runner.config();
     match path {
+        ["api", "plugins", "install"] => {
+            if app.auth.is_some() {
+                return Ok(fail(
+                    403,
+                    "Установка плагинов доступна только с этого компьютера",
+                ));
+            }
+            Ok(ok(crate::extensions::packages::install(
+                &cfg,
+                string(&data["source"]),
+                None,
+            )?))
+        }
+        [
+            "api",
+            "plugins",
+            id,
+            action @ ("enable" | "disable" | "remove" | "update"),
+        ] => {
+            if app.auth.is_some() {
+                return Ok(fail(
+                    403,
+                    "Изменение плагинов доступно только с этого компьютера",
+                ));
+            }
+            Ok(ok(crate::extensions::packages::action(&cfg, id, action)?))
+        }
         ["api", "update", mode @ ("apply" | "rollback")] => {
             use crate::update::Action;
             let action = if *mode == "apply" {

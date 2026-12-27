@@ -1,0 +1,11 @@
+{
+  "abi": "arteliq-mcp-1",
+  "name": "hello",
+  "version": "1.0.0",
+  "description": "Пример инструмента на Rust для приветствия по имени",
+  "binary": "hello_plugin",
+  "permissions": ["tools"],
+  "allow": ["worker"],
+  "read_only": true,
+  "tools": ["greet"]
+}

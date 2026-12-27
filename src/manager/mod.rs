@@ -63,6 +63,11 @@ pub fn run(p: &Project, stop: &Stop) -> Result<String> {
 }
 /// Call only while retaining this project's ownership guard (e.g. the dashboard).
 pub(crate) fn run_owned(p: &Project, stop: &Stop) -> Result<String> {
+    crate::extensions::hooks::note(
+        p,
+        "project_start",
+        json!({"resumed":p.meta()?["root_task"].is_string()}),
+    );
     let mut m = Manager::new(p, stop);
     let result = m.execute();
     let (status, why) = match &result {
@@ -85,6 +90,11 @@ pub(crate) fn run_owned(p: &Project, stop: &Stop) -> Result<String> {
             .log
             .emit("doctor/error", json!({"error":redact(&e.to_string())}));
     }
+    crate::extensions::hooks::note(
+        p,
+        "project_end",
+        json!({"status":status,"usage":meta["usage"]}),
+    );
     if status == "error" {
         result?;
     }

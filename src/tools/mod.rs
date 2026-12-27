@@ -87,7 +87,8 @@ impl Context {
         let shared = shared.canonicalize()?;
         private_dir(&beneath(&p.config.home, "locks")?)?;
         let grants = Grants::new(p, role, &cwd, &shared)?;
-        let names = contracts::names(role);
+        let mut names = contracts::names(role);
+        crate::extensions::packages::filter(&p.config, &mut names)?;
         ensure!(!names.is_empty(), "Unknown role {role}");
         Ok(Self {
             p: p.clone(),
@@ -226,6 +227,12 @@ impl Context {
             a.get("_invalid_json").is_none(),
             "Invalid tool arguments, call again with a JSON object"
         );
+        crate::extensions::hooks::send(
+            &self.p.config,
+            Some(&self.p),
+            "before_tool",
+            json!({"role":self.role,"task_id":self.task_id(),"name":name}),
+        )?;
         if name.starts_with("mcp__") {
             let who = self.actor().to_owned();
             return self.external.call(&self.p, &who, name, a);

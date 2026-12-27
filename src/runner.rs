@@ -241,6 +241,12 @@ impl Runner {
             }
         }
         self.wait_idle(Duration::from_secs(20));
+        let _ = crate::extensions::hooks::send(
+            &self.config(),
+            None,
+            "session_shutdown",
+            json!({"reason":"runner_close"}),
+        );
     }
 }
 #[cfg(test)]

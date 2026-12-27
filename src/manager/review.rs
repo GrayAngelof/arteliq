@@ -178,6 +178,11 @@ impl Manager<'_> {
                 "reviewer",
                 json!({"status":"done","no_progress":0}),
             )?;
+            crate::extensions::hooks::note(
+                p,
+                "task_done",
+                json!({"task_id":id,"feedback":clip(&feedback,400)}),
+            );
             if let Some(o) = self.outcomes.remove(id) {
                 let n = number(&p.config["skills"]["review_after_tool_calls"]);
                 let troubled =
