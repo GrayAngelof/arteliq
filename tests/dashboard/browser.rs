@@ -17,6 +17,7 @@ struct Browser {
     io: BufReader<UnixStream>,
     session: Option<String>,
     seq: u64,
+    loaded: std::collections::HashSet<(String, String)>,
 }
 impl Drop for Browser {
     fn drop(&mut self) {
@@ -81,6 +82,7 @@ impl Browser {
             io: BufReader::new(host),
             session: None,
             seq: 0,
+            loaded: Default::default(),
         };
         let target = s.rpc("Target.createTarget", json!({"url":"about:blank"}))?;
         let session = s.rpc(
@@ -89,7 +91,34 @@ impl Browser {
         )?;
         s.session = Some(session["sessionId"].as_str().context("No session")?.into());
         s.rpc("Runtime.enable", json!({}))?;
+        s.rpc("Page.enable", json!({}))?;
+        s.rpc("Page.setLifecycleEventsEnabled", json!({"enabled":true}))?;
         Ok(s)
+    }
+    fn receive(&mut self, name: &str) -> Result<Json> {
+        let mut buf = Vec::new();
+        ensure!(
+            self.io.read_until(0, &mut buf)? > 0,
+            "Chrome exited during {name}"
+        );
+        buf.pop();
+        let row: Json = serde_json::from_slice(&buf)?;
+        ensure!(
+            row["method"] != "Runtime.exceptionThrown",
+            "Browser exception: {}",
+            row["params"]["exceptionDetails"]["text"]
+        );
+        // An event can even precede the reply to Page.navigate. A subframe
+        // or the initial about:blank page must never satisfy this navigation.
+        let p = &row["params"];
+        if row["method"] == "Page.lifecycleEvent"
+            && row["sessionId"].as_str() == self.session.as_deref()
+            && p["name"] == "DOMContentLoaded"
+            && let (Some(frame), Some(loader)) = (p["frameId"].as_str(), p["loaderId"].as_str())
+        {
+            self.loaded.insert((frame.to_owned(), loader.to_owned()));
+        }
+        Ok(row)
     }
     fn rpc(&mut self, name: &str, params: Json) -> Result<Json> {
         self.seq += 1;
@@ -101,18 +130,7 @@ impl Browser {
         wire.push(0);
         self.io.get_mut().write_all(&wire)?;
         loop {
-            let mut buf = Vec::new();
-            ensure!(
-                self.io.read_until(0, &mut buf)? > 0,
-                "Chrome exited during {name}"
-            );
-            buf.pop();
-            let row: Json = serde_json::from_slice(&buf)?;
-            ensure!(
-                row["method"] != "Runtime.exceptionThrown",
-                "Browser exception: {}",
-                row["params"]["exceptionDetails"]["text"]
-            );
+            let row = self.receive(name)?;
             if row["id"] == self.seq {
                 ensure!(row["error"].is_null(), "{name}: {}", row["error"]);
                 return Ok(row["result"].clone());
@@ -120,8 +138,21 @@ impl Browser {
         }
     }
     fn goto(&mut self, url: &str) -> Result<()> {
+        self.loaded.clear();
         let nav = self.rpc("Page.navigate", json!({"url":url}))?;
         ensure!(nav["errorText"].is_null(), "Failed to navigate");
+        let document = (
+            nav["frameId"].as_str().context("Missing frame")?.to_owned(),
+            nav["loaderId"]
+                .as_str()
+                .context("Expected a new document")?
+                .to_owned(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(24);
+        while !self.loaded.contains(&document) {
+            ensure!(Instant::now() < deadline, "Timeout loading {url}");
+            self.receive("DOMContentLoaded")?;
+        }
         Ok(())
     }
     fn wait(&mut self, selector: &str) -> Result<u64> {
@@ -255,4 +286,25 @@ fn browser_workflow() -> Result<()> {
     b.click("#chatbtn")?;
     b.wait("#chat-question")?;
     b.check_offline_assets(&d.url)
+}
+
+// Page.navigate can reply while Chrome is still showing the previous document.
+// Use one immediate lookup on each page so a stale node id cannot pass by polling.
+#[test]
+#[ignore = "run with --ignored on a machine with Chrome or Chromium"]
+fn navigation_waits_for_each_document() -> Result<()> {
+    let mut b = Browser::start()?;
+    for i in 0..5 {
+        b.goto(&format!("data:text/html,<main id=page{i}>ready</main>"))?;
+        let doc = b.rpc("DOM.getDocument", json!({"depth":0}))?;
+        let node = b.rpc(
+            "DOM.querySelector",
+            json!({"nodeId":doc["root"]["nodeId"],"selector":format!("#page{i}")}),
+        )?;
+        ensure!(
+            node["nodeId"].as_u64().is_some_and(|id| id > 0),
+            "Chrome has not switched to page {i}"
+        );
+    }
+    Ok(())
 }
