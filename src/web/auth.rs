@@ -63,6 +63,9 @@ impl Auth {
         }
         write_json(&path, v)
     }
+    pub fn has_token(&self) -> bool {
+        self.load().is_ok_and(|v| v["token"].is_object())
+    }
     pub fn initialize(&self, force: bool) -> Result<Option<String>> {
         let _lock = lock(&self.home.join(".auth.lock"))?;
         if !force && self.load()?["token"].is_object() {

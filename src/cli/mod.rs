@@ -57,6 +57,21 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    /// Serve the embedded dashboard, or manage its remote access token.
+    Web {
+        #[arg(value_parser=["token"])]
+        action: Option<String>,
+        #[arg(long, requires = "action")]
+        new: bool,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        remote: bool,
+        #[arg(long)]
+        provider: Option<String>,
+    },
     /// Create a project, run its tasks and review the deliverables.
     Run {
         goal: String,
@@ -71,6 +86,10 @@ pub enum Core {
         /// Read-only reference directory. May be repeated.
         #[arg(long = "ref")]
         refs: Vec<PathBuf>,
+        #[arg(long)]
+        web: bool,
+        #[arg(long)]
+        port: Option<u16>,
         #[command(flatten)]
         opts: Options,
     },
@@ -292,11 +311,53 @@ fn metrics(p: &Project, target: Option<&str>, as_json: bool) -> Result<()> {
 impl Core {
     pub fn execute(self, cfg: Config, as_json: bool) -> Result<u8> {
         match self {
+            Self::Web {
+                action,
+                new,
+                port,
+                host,
+                remote,
+                provider,
+            } => {
+                if action.is_some() {
+                    let auth = arteliq::web::auth::Auth::new(&cfg);
+                    if new {
+                        let token = auth.initialize(true)?.context("Token not created")?;
+                        if as_json {
+                            print_json(&json!({"token":token}))?
+                        } else {
+                            println!(
+                                "Новый токен доступа показывается один раз. Прежние сеансы закрыты.\n{token}"
+                            );
+                        }
+                    } else if as_json {
+                        print_json(&json!({"has_token":auth.has_token()}))?
+                    } else {
+                        println!(
+                            "{}  Выпустить новый и закрыть сеансы — arteliq web token --new",
+                            if auth.has_token() {
+                                "Токен выпущен, сохранён только хеш."
+                            } else {
+                                "Токена ещё нет."
+                            }
+                        );
+                    }
+                } else {
+                    let cfg = if let Some(provider) = provider {
+                        cfg.override_with(json!({"provider":provider}))
+                    } else {
+                        cfg
+                    };
+                    arteliq::web::serve(cfg, host.as_deref(), port, remote, interrupts()?)?;
+                }
+            }
             Self::Run {
                 goal,
                 name,
                 workdir,
                 refs,
+                web,
+                port,
                 seed,
                 opts,
             } => {
@@ -310,7 +371,25 @@ impl Core {
                         refs: &refs,
                     },
                 )?;
-                return run(&p, false, as_json);
+                if !web {
+                    return run(&p, false, as_json);
+                }
+                let shutdown = arteliq::process::Stop::default();
+                let server = arteliq::web::Server::bind(
+                    p.config.clone(),
+                    None,
+                    port.unwrap_or_else(|| p.config.port()),
+                    false,
+                    shutdown.clone(),
+                )?;
+                eprintln!("Arteliq http://{}/", server.address());
+                let handle = std::thread::spawn(move || server.serve());
+                let result = run(&p, false, as_json);
+                shutdown.cancel();
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Server exited unexpectedly"))??;
+                return result;
             }
             Self::Resume { project, opts } => {
                 return run(&Project::open(&opts.apply(cfg), &project)?, true, as_json);

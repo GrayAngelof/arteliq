@@ -1,0 +1,190 @@
+use super::{
+    State,
+    files::Files,
+    http::{Http, fail, ok, reply, sse, stream},
+    view,
+};
+use crate::{Result, VERSION, analytics, project, routing, sandbox, skills::Library, util::*};
+use axum::{body::Body, http::header, response::Response};
+use include_dir::{Dir, include_dir};
+use serde_json::json;
+static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui");
+fn asset(path: &str) -> Result<Response> {
+    let Some(f) = UI.get_file(path) else {
+        return Ok(fail(404, "Not found"));
+    };
+    let ty = match path.rsplit('.').next().unwrap_or_default() {
+        "js" => "text/javascript; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "webmanifest" => "application/manifest+json",
+        "wasm" => "application/wasm",
+        _ => mime_guess::from_path(path)
+            .first_raw()
+            .unwrap_or("application/octet-stream"),
+    };
+    let stale = if path.ends_with(".woff2") || path.ends_with(".png") {
+        "public, max-age=86400"
+    } else {
+        "no-cache"
+    };
+    let bytes = f.contents();
+    let mut b = Response::builder()
+        .header(header::CONTENT_TYPE, ty)
+        .header(header::CACHE_CONTROL, stale)
+        .header("x-frame-options", "DENY")
+        .header(header::CONTENT_LENGTH, bytes.len());
+    if path == "static/sw.js" {
+        b = b.header("service-worker-allowed", "/");
+    }
+    Ok(b.body(Body::from(bytes))?)
+}
+pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
+    let runner = &app.runner;
+    let cfg = runner.config();
+    let remote = app.auth.is_some();
+    let user = r.q("mode") == "user";
+    match path {
+        [] => asset("index.html"),
+        ["login"] => asset("login.html"),
+        ["favicon.svg" | "favicon.ico"] => asset("static/favicon.svg"),
+        [a @ ("sw.js" | "manifest.webmanifest")] => asset(&format!("static/{a}")),
+        ["static", ..] => asset(&path.join("/")),
+        ["api", "version"] => Ok(ok(
+            json!({"name":"arteliq","version":VERSION,"pid":std::process::id(),"remote":remote}),
+        )),
+        ["api", "ready"] => {
+            let state = sandbox::status(&cfg);
+            Ok(ok(
+                json!({"runtime":routing::detect(&cfg),"unisolated":!flag(&state["active"]),"version":VERSION,"sandbox":state}),
+            ))
+        }
+        ["api", "registry"] => Ok(Response::builder()
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(include_str!("../../data/harnesses.json")))?),
+        ["api", "projects"] => {
+            let mut items = project::list(&cfg)?;
+            for item in &mut items {
+                let live = runner.live(string(&item["slug"]))?;
+                merge(item, live);
+            }
+            Ok(ok(json!(items)))
+        }
+        ["api", "portfolio"] => {
+            let mut rows = runner.portfolio()?;
+            if user {
+                rows.iter_mut().for_each(view::localize);
+            }
+            Ok(ok(json!(rows)))
+        }
+        ["api", "analytics"] => Ok(ok(analytics::agents(&runner.portfolio()?))),
+        ["api", "skills"] => Ok(ok(json!(Library::open(&cfg)?.list(r.q("q"))?))),
+        ["api", "skills", s] => {
+            let lib = Library::open(&cfg)?;
+            Ok(ok(
+                json!({"name":s,"text":lib.view(s,"")?,"ledger":lib.ledger(Some(s))?}),
+            ))
+        }
+        ["api", "projects", id, tail @ ..] => {
+            let Ok(p) = runner.open(id) else {
+                return Ok(fail(404, "No such project"));
+            };
+            let rel = r.q("path");
+            match tail {
+                [] => Ok(ok(view::project(&p, runner, user, remote)?)),
+                ["events"] => sse(app, r, p.log),
+                ["tree"] => {
+                    let since = p
+                        .board
+                        .list()?
+                        .iter()
+                        .filter_map(|t| t["started_at"].as_f64())
+                        .fold(0., f64::max);
+                    let mut data = Files::new(&p.shared)?.tree(since)?;
+                    if !remote {
+                        data["root"] = json!(p.shared);
+                    }
+                    Ok(ok(data))
+                }
+                ["files"] => {
+                    let rel = if rel.is_empty() { "shared" } else { rel };
+                    if rel.split('/').any(|s| s.starts_with('.')) {
+                        return Ok(fail(404, "Not found"));
+                    }
+                    Ok(ok(Files::new(&p.root)?.listing(rel)?))
+                }
+                ["file"] => {
+                    let Ok(mut data) = Files::new(&p.shared)?.preview(rel) else {
+                        return Ok(fail(404, "Not found"));
+                    };
+                    if data["kind"] == "html"
+                        && let Some(a) = &app.auth
+                    {
+                        data["preview_token"] = json!(a.preview_token(id, rel)?);
+                    }
+                    Ok(ok(data))
+                }
+                ["archive"] => stream(
+                    r,
+                    Files::new(&p.shared)?.archive()?,
+                    &format!("{id}.zip"),
+                    false,
+                    true,
+                ),
+                ["raw"] => {
+                    let Ok(f) = Files::new(&p.shared)?.open(rel) else {
+                        return Ok(fail(404, "Not found"));
+                    };
+                    stream(r, f, rel, false, r.q("download") == "1")
+                }
+                ["preview", segments @ ..] => {
+                    let segments = if segments.first().is_some_and(|s| s.starts_with('@')) {
+                        &segments[1..]
+                    } else {
+                        segments
+                    };
+                    let name = segments.join("/");
+                    let Ok(f) = Files::new(&p.shared)?.open(&name) else {
+                        return Ok(fail(404, "Not found"));
+                    };
+                    stream(r, f, &name, true, false)
+                }
+                _ => Ok(fail(404, "Not found")),
+            }
+        }
+        _ => Ok(fail(404, "Not found")),
+    }
+}
+pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
+    let runner = &app.runner;
+    let data = &r.body;
+    match path {
+        ["api", "projects"] => {
+            let goal = string(&data["goal"]).trim();
+            if goal.is_empty() {
+                return Ok(fail(400, "Goal required"));
+            }
+            let id = runner.start(goal, data["name"].as_str().filter(|s| !s.trim().is_empty()))?;
+            Ok(ok(json!({"slug":id})))
+        }
+        ["api", "projects", id, "stop"] => Ok(ok(json!({"stopped":runner.stop(id,"web")?}))),
+        ["api", "projects", id, "resume"] => {
+            let state = runner.live(id)?;
+            if state["live_elsewhere"].is_object() {
+                return Ok(reply(
+                    409,
+                    json!({"error":"Проект уже выполняется","live_elsewhere":state["live_elsewhere"]}),
+                ));
+            }
+            runner.resume(id, "web", false)?;
+            Ok(ok(json!({"resumed":id})))
+        }
+        ["api", "projects", id, "tasks", task, "comment"] => Ok(ok(runner.comment(
+            id,
+            task,
+            string(&data["body"]),
+            "web",
+        )?)),
+        _ => Ok(fail(404, "Not found")),
+    }
+}

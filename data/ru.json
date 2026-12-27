@@ -1,0 +1,37 @@
+{
+  "phrases": {
+    "A changelog is missing.": "Не хватает списка изменений.",
+    "Add more detail to the deliverable.": "Добавьте деталей в результат.",
+    "All criteria verified against the files.": "Все критерии проверены по файлам.",
+    "All tasks reviewed. Separate audit skipped under roles.skip_on_easy.": "Задачи проверены. Настройки проекта разрешают пропустить отдельный аудит.",
+    "Build the deliverable": "Сборка результата",
+    "Criteria verified against the files.": "Критерии проверены по файлам.",
+    "Deliverables written and listed.": "Результаты записаны и перечислены.",
+    "Every requirement of the goal is met.": "Все требования цели выполнены.",
+    "Every requirement of the scripted scenario is met.": "Выполнены все требования сценарного прогона.",
+    "Integrate and verify": "Сборка и проверка",
+    "Research and outline": "Исследование и план",
+    "Write a changelog": "Написать список изменений"
+  },
+  "roles": {
+    "analyst": "аналитик",
+    "architect": "архитектор",
+    "auditor": "аудитор",
+    "concierge": "помощник",
+    "designer": "дизайнер",
+    "developer": "разработчик",
+    "doctor": "диагност",
+    "engineer": "инженер",
+    "evolver": "инженер улучшений",
+    "intake": "аналитик задачи",
+    "librarian": "библиотекарь",
+    "manager": "менеджер",
+    "planner": "планировщик",
+    "refiner": "редактор инструкций",
+    "researcher": "исследователь",
+    "reviewer": "ревьюер",
+    "tester": "тестировщик",
+    "worker": "исполнитель",
+    "writer": "автор"
+  }
+}
