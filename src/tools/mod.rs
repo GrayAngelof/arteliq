@@ -40,6 +40,8 @@ pub struct Context {
     pub run_id: Option<i64>,
     pub invocation_id: String,
     pub names: Vec<String>,
+    external: crate::extensions::External,
+    allow_external: bool,
     pub terminal: Option<(String, Json)>,
     pub edited: Vec<String>,
     pub outputs: Vec<String>,
@@ -99,6 +101,8 @@ impl Context {
             run_id: None,
             invocation_id: uid(),
             names,
+            external: Default::default(),
+            allow_external: true,
             terminal: None,
             edited: vec![],
             outputs: vec![],
@@ -121,10 +125,25 @@ impl Context {
     pub fn specs(&self) -> Vec<Json> {
         self.names
             .iter()
-            .map(|name| contracts::schema(name))
+            .map(|name| {
+                self.external
+                    .schema(name)
+                    .unwrap_or_else(|| contracts::schema(name))
+            })
             .collect()
     }
+    pub fn extensions(&mut self) -> Result<()> {
+        if self.allow_external {
+            self.allow_external = false;
+            self.names.extend(
+                self.external
+                    .attach(&self.p, &self.role, &self.cwd, &self.stop)?,
+            )
+        }
+        Ok(())
+    }
     pub fn limit_to(&mut self, names: &[&str]) {
+        self.allow_external = false;
         self.names.retain(|n| names.contains(&n.as_str()));
     }
     pub fn event(&self, kind: &str, mut data: Json) -> Result<Json> {
@@ -165,7 +184,11 @@ impl Context {
         self.stop.check()?;
         let start = Instant::now();
         let before = self.edited.len();
-        let mut shown = a.clone();
+        let mut shown = if name.starts_with("mcp__") {
+            json!({"external":true})
+        } else {
+            a.clone()
+        };
         if let Some(fields) = shown.as_object_mut() {
             for value in fields.values_mut() {
                 if let Some(s) = value.as_str().filter(|s| s.len() > 2048) {
@@ -203,6 +226,10 @@ impl Context {
             a.get("_invalid_json").is_none(),
             "Invalid tool arguments, call again with a JSON object"
         );
+        if name.starts_with("mcp__") {
+            let who = self.actor().to_owned();
+            return self.external.call(&self.p, &who, name, a);
+        }
         contracts::validate(&a, &TOOLS[name]["input_schema"], name)?;
         if flag(&TOOLS[name]["terminal"]) {
             if name == "task_submit" {

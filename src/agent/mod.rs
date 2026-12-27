@@ -344,6 +344,7 @@ impl Engine {
         Ok(out)
     }
     fn execute(&self, run: &mut Invocation, r: &Route, out: &mut Outcome) -> Result<()> {
+        run.ctx.extensions()?;
         if r.runtime != "native" {
             return subscription::execute(self, run, r, out);
         }
