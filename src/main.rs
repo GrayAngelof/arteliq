@@ -62,12 +62,24 @@ fn start(cli: Cli) -> Result<u8> {
             agent::loopback()?;
             println!("loopback-ok");
         }
-        Command::Core(cmd) => return cmd.execute(config()?, cli.json),
+        Command::Core(cmd) => return cmd.execute(config()?, cli.json, cli.config.as_deref()),
     }
     Ok(0)
 }
 fn main() -> ExitCode {
-    let r = start(Cli::parse());
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--version" || a == "-V") && args.next().is_none() {
+        let _ = writeln!(std::io::stdout().lock(), "arteliq {}", arteliq::VERSION);
+        return ExitCode::SUCCESS;
+    }
+    let app = std::env::args_os().next().is_some_and(|v| {
+        std::path::Path::new(&v).file_stem() == Some(std::ffi::OsStr::new("arteliq-app"))
+    });
+    let r = start(if app {
+        Cli::parse_from(["arteliq", "app"])
+    } else {
+        Cli::parse()
+    });
     embeddings::reset();
     match r {
         Ok(code) => ExitCode::from(code),

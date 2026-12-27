@@ -57,6 +57,21 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    /// Open the native dashboard in its own browser window.
+    App {
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        print: bool,
+        #[arg(long)]
+        no_start: bool,
+        #[arg(long)]
+        no_open: bool,
+        #[arg(long, conflicts_with = "remove_shortcut")]
+        install_shortcut: bool,
+        #[arg(long)]
+        remove_shortcut: bool,
+    },
     /// Pair the owner's Telegram account or run a standalone bot.
     Telegram {
         #[arg(default_value="run",value_parser=["run","pair"])]
@@ -356,8 +371,47 @@ fn metrics(p: &Project, target: Option<&str>, as_json: bool) -> Result<()> {
     Ok(())
 }
 impl Core {
-    pub fn execute(self, cfg: Config, as_json: bool) -> Result<u8> {
+    pub fn execute(
+        self,
+        cfg: Config,
+        as_json: bool,
+        config: Option<&std::path::Path>,
+    ) -> Result<u8> {
         match self {
+            Self::App {
+                port,
+                print,
+                no_start,
+                no_open,
+                install_shortcut,
+                remove_shortcut,
+            } => {
+                use arteliq::desktop;
+                let port = port.unwrap_or_else(|| cfg.port());
+                if install_shortcut || remove_shortcut {
+                    let path = desktop::shortcut::install(
+                        &std::env::current_exe()?,
+                        port,
+                        remove_shortcut,
+                    )?;
+                    if as_json {
+                        print_json(&json!({"path":path,"removed":remove_shortcut}))?
+                    } else {
+                        println!("{}", path.display())
+                    }
+                    return Ok(0);
+                }
+                let url = format!("http://127.0.0.1:{port}/");
+                let started = !print && !no_start && desktop::ensure_server(&cfg, port, config)?;
+                if !print && !no_open {
+                    desktop::open(&cfg, port)?
+                }
+                if as_json {
+                    print_json(&json!({"url":url,"started":started}))?
+                } else {
+                    println!("{url}")
+                }
+            }
             Self::Telegram { action } => {
                 if action == "pair" {
                     let code = arteliq::telegram::new_code(&cfg)?;

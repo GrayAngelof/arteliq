@@ -15,6 +15,7 @@ pub mod budget;
 pub mod chat;
 pub mod checks;
 pub mod contracts;
+pub mod desktop;
 pub mod doctor;
 pub mod download;
 pub mod embeddings;
