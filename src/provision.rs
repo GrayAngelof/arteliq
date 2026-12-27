@@ -62,17 +62,6 @@ fn package<'a>(name: &'a str, method: &str) -> &'a str {
 fn folder(c: &Config) -> PathBuf {
     c.home.join("tools")
 }
-pub fn conda_dirs(c: &Config) -> Vec<PathBuf> {
-    let mut dirs = vec![
-        folder(c).join("conda/envs/artel/bin"),
-        folder(c).join("conda/bin"),
-    ];
-    if cfg!(windows) {
-        let root = folder(c).join("conda/envs/artel");
-        dirs.extend([root.join("Library/bin"), root.join("Scripts"), root]);
-    }
-    dirs
-}
 fn registry(c: &Config) -> PathBuf {
     folder(c).join("installed.json")
 }
@@ -156,7 +145,7 @@ fn mamba(c: &Config, prog: &str, remove: bool, stop: &Stop, log: Option<&Log>) -
     if remove {
         return Ok(env);
     }
-    conda_dirs(c)
+    c.conda_dirs()
         .into_iter()
         .find_map(|d| which(d.join(prog).to_str()?))
         .context("Conda package does not provide this program")

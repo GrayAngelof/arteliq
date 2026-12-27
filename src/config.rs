@@ -72,6 +72,15 @@ impl Config {
     pub fn projects(&self) -> PathBuf {
         self.home.join("projects")
     }
+    pub fn conda_dirs(&self) -> Vec<PathBuf> {
+        let conda = self.home.join("tools/conda");
+        let root = conda.join("envs/artel");
+        let mut dirs = vec![root.join("bin"), conda.join("bin")];
+        if cfg!(windows) {
+            dirs.extend([root.join("Library/bin"), root.join("Scripts"), root]);
+        }
+        dirs
+    }
     pub fn port(&self) -> u16 {
         env::var("ARTEL_PORT")
             .ok()

@@ -163,7 +163,7 @@ pub fn resolve(c: &Config, name: &str) -> Option<PathBuf> {
     }
     which(name).or_else(|| {
         if component(name) {
-            crate::provision::conda_dirs(c)
+            c.conda_dirs()
                 .iter()
                 .find_map(|d| which(d.join(name).to_str()?))
         } else {
