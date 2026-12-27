@@ -78,6 +78,13 @@ pub(crate) fn run_owned(p: &Project, stop: &Stop) -> Result<String> {
         "manager/finished",
         json!({"status":status,"usage":meta["usage"],"reason":why}),
     )?;
+    if matches!(status, "waiting_human" | "error")
+        && let Err(e) = crate::doctor::explain(p, &why, stop)
+    {
+        let _ = p
+            .log
+            .emit("doctor/error", json!({"error":redact(&e.to_string())}));
+    }
     if status == "error" {
         result?;
     }

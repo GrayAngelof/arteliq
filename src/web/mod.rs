@@ -17,6 +17,7 @@ use std::{
 struct App {
     runner: Runner,
     auth: Option<auth::Auth>,
+    doctor: crate::doctor::Jobs,
     installer: crate::providers::Installer,
     codex: crate::providers::Login,
     claude: crate::providers::Login,
@@ -70,6 +71,7 @@ impl Server {
             .flatten();
         let app = Arc::new(App {
             runner: Runner::new(cfg, shutdown),
+            doctor: Default::default(),
             installer: Default::default(),
             codex: Default::default(),
             claude: Default::default(),

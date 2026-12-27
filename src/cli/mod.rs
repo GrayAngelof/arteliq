@@ -57,6 +57,24 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    /// List failure reports, inspect the redacted Markdown or send one to GitHub.
+    Report {
+        #[arg(default_value="list",value_parser=["list","show","send"])]
+        action: String,
+        id: Option<String>,
+        #[arg(short = 'n', default_value_t = 20)]
+        limit: usize,
+    },
+    /// Explain a failure using local rules or a connected diagnostic model.
+    Why {
+        problem: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        no_model: bool,
+    },
     /// Manage executables used in task checks.
     Tools {
         #[arg(default_value="list",value_parser=["list","install","remove"])]
@@ -329,6 +347,71 @@ fn metrics(p: &Project, target: Option<&str>, as_json: bool) -> Result<()> {
 impl Core {
     pub fn execute(self, cfg: Config, as_json: bool) -> Result<u8> {
         match self {
+            Self::Report { action, id, limit } => {
+                use arteliq::reports;
+                let id = id.as_deref().unwrap_or("");
+                match action.as_str() {
+                    "show" => {
+                        let r = reports::get(&cfg, id)?;
+                        if as_json {
+                            print_json(&r)?
+                        } else {
+                            println!("{}", string(&r["markdown"]));
+                        }
+                    }
+                    "send" => print_json(&reports::send(&cfg, id)?)?,
+                    _ => {
+                        let rows = reports::load(&cfg, limit)?;
+                        if as_json {
+                            print_json(&json!(rows))?
+                        } else {
+                            for r in rows {
+                                println!(
+                                    "{}  {}  {}",
+                                    string(&r["id"]),
+                                    string(&r["kind"]),
+                                    string(&r["title"])
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Self::Why {
+                problem,
+                project,
+                task,
+                no_model,
+            } => {
+                use arteliq::doctor;
+                let p = project
+                    .as_deref()
+                    .map(|s| Project::open(&cfg, s))
+                    .transpose()?;
+                let m = p
+                    .as_ref()
+                    .map(Project::meta)
+                    .transpose()?
+                    .unwrap_or_default();
+                let r = doctor::diagnose(
+                    &cfg,
+                    doctor::Request {
+                        problem: problem
+                            .as_deref()
+                            .unwrap_or_else(|| string(&m["blocked_reason"])),
+                        project: p.as_ref(),
+                        task: task.as_deref().unwrap_or(""),
+                        exclude: "",
+                        model: !no_model,
+                    },
+                    &interrupts()?,
+                )?;
+                if as_json {
+                    print_json(&r)?
+                } else {
+                    println!("{}", doctor::format_report(&r));
+                }
+            }
             Self::Tools { action, name } => {
                 use arteliq::provision;
                 let name = name.as_deref().unwrap_or("");

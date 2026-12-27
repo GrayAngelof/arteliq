@@ -59,6 +59,14 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
                 json!({"runtime":routing::detect(&cfg),"unisolated":!flag(&state["active"]),"version":VERSION,"sandbox":state}),
             ))
         }
+        ["api", "reports"] => Ok(ok(
+            json!({"reports":crate::reports::load(&cfg,100)?,"settings":crate::reports::settings(&cfg),"github":crate::reports::ready(&cfg)}),
+        )),
+        ["api", "reports", id] => match crate::reports::get(&cfg, id) {
+            Ok(v) => Ok(ok(v)),
+            Err(_) => Ok(fail(404, "Нет такого отчёта")),
+        },
+        ["api", "doctor", id] => Ok(ok(app.doctor.get(id))),
         ["api", "providers"] => {
             let mut data = crate::providers::overview(&cfg);
             merge(
@@ -174,6 +182,11 @@ pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
     let data = &r.body;
     let cfg = runner.config();
     match path {
+        ["api", "reports", "settings"] => Ok(ok(crate::reports::settings(
+            &runner.save(crate::reports::patch(data)?)?,
+        ))),
+        ["api", "reports", id, "send"] => Ok(ok(crate::reports::send(&cfg, id)?)),
+        ["api", "doctor"] => Ok(ok(app.doctor.start(cfg, data, runner.shutdown.clone())?)),
         ["api", "providers", "install", name] => Ok(ok(app.installer.start(cfg, name)?)),
         ["api", "providers", "uninstall", name] => {
             if !runner.active().is_empty() || app.installer.state()[*name]["phase"] == "running" {

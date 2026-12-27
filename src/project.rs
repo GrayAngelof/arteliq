@@ -101,6 +101,18 @@ pub fn list(cfg: &Config) -> Result<Vec<Json>> {
 }
 impl Project {
     pub fn create(cfg: &Config, goal: &str, options: Create<'_>) -> Result<Self> {
+        Self::create_at(cfg, cfg.projects(), goal, options)
+    }
+    /// Keep auxiliary agent jobs out of the owner's project portfolio.
+    pub fn auxiliary(cfg: &Config, service: &str, goal: &str, options: Create<'_>) -> Result<Self> {
+        ensure!(
+            component(service) && service != "projects",
+            "Invalid service name"
+        );
+        let base = beneath(&cfg.home, format!("{service}/projects"))?;
+        Self::create_at(cfg, base, goal, options)
+    }
+    fn create_at(cfg: &Config, base: PathBuf, goal: &str, options: Create<'_>) -> Result<Self> {
         ensure!(!goal.trim().is_empty(), "The goal is empty");
         ensure!(
             options.workdir.is_none() || options.seed.is_none(),
@@ -124,7 +136,6 @@ impl Project {
             );
             m["refs"] = json!(refs);
         }
-        let base = cfg.projects();
         private_dir(&base)?;
         let stem = slug(options.name.unwrap_or(goal), 40);
         let mut root = base.join(&stem);
