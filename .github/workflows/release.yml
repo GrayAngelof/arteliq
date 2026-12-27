@@ -1,51 +1,81 @@
-# Publish to PyPI on a version tag (v*) or a push to a branch release/v*, with PyPI Trusted Publishing (OIDC): no
-# API token is stored anywhere. The branch form exists for sessions that may push branches but not tags.
-# One-time setup on pypi.org: Publishing -> Add a pending publisher -> project "arteliq", owner "MisterReds",
-# repository "arteliq", workflow "release.yml", environment "pypi".
 name: Release
-
 on:
   push:
-    tags: ["v*"]
-    branches: ["release/v*"]
+    tags: ['v*']
 
 permissions:
   contents: read
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.13"
-      - name: Tag matches the package version
-        run: |
-          v=$(python3 -c "import re;print(re.search(r'^version = \"([^\"]+)\"', open('pyproject.toml').read(), re.M).group(1))")
-          test "v$v" = "${GITHUB_REF_NAME#release/}" || { echo "ref $GITHUB_REF_NAME != version $v"; exit 1; }
-      - name: Build
-        run: python3 -m pip install build twine && python3 -m build && python3 -m twine check dist/*
-      - name: Smoke test the wheel in a clean venv
-        run: |
-          python3 -m venv /tmp/v && /tmp/v/bin/pip install dist/*.whl
-          /tmp/v/bin/arteliq --help >/dev/null && /tmp/v/bin/artel --help >/dev/null
-          cd /tmp && /tmp/v/bin/python -c "from artel import acceptance; print(acceptance.load_scenario('S')['id'])"
-          cd /tmp && ARTEL_HOME=/tmp/home /tmp/v/bin/arteliq run "Сделай файл hello.txt" --provider scripted
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dist
-          path: dist/
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
 
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
+jobs:
+  checked:
+    uses: ./.github/workflows/ci.yml
+  prepare:
+    needs: checked
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Verify the complete platform set and create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -f "docs/${GITHUB_REF_NAME#v}-release.md"
+          wheels=(dist/wheels/*.whl)
+          test "${#wheels[@]}" = 5
+          cd dist/github
+          for triplet in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc.exe; do
+            test -s "arteliq-$triplet"
+            sha256sum --check "arteliq-$triplet.sha256"
+          done
+          cat *.sha256 > SHA256SUMS
+          if gh release view "$GITHUB_REF_NAME" --json isDraft > "$RUNNER_TEMP/release.json" 2>/dev/null; then
+            jq -e .isDraft "$RUNNER_TEMP/release.json"
+            gh release upload "$GITHUB_REF_NAME" --clobber arteliq-* SHA256SUMS
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Arteliq $GITHUB_REF_NAME" \
+              --notes-file "../../docs/${GITHUB_REF_NAME#v}-release.md" arteliq-* SHA256SUMS
+          fi
+  pypi:
+    needs: prepare
+    runs-on: ubuntu-24.04
     environment: pypi
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
-          path: dist/
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Verify and publish only the tested native wheels via OIDC
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          echo '5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  uv.tar.gz' | sha256sum --check
+          tar -xzf uv.tar.gz uv-x86_64-unknown-linux-gnu/uv
+          ./uv-x86_64-unknown-linux-gnu/uv publish --trusted-publishing never --dry-run dist/wheels/*.whl
+          ./uv-x86_64-unknown-linux-gnu/uv publish --trusted-publishing always dist/wheels/*.whl
+  github:
+    needs: pypi
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest
