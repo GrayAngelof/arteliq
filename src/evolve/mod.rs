@@ -90,3 +90,4 @@ pub fn git(repo: &Path, args: &[&str]) -> Result<String> {
 pub fn repository(dir: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?).canonicalize()?)
 }
+pub mod diagnose;

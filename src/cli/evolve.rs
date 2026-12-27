@@ -48,6 +48,24 @@ pub enum RoadmapView {
 }
 #[derive(Subcommand)]
 pub enum Research {
+    /// Diagnose Rust build health, project events and an optional benchmark.
+    Doctor {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        code: Option<PathBuf>,
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        bench: Option<PathBuf>,
+        #[arg(long)]
+        no_tests: bool,
+        /// Save the machine-readable report to a file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(hide = true)]
+        json_path: Option<PathBuf>,
+    },
     /// Measure a Rust checkout or executable with post-run hidden checks.
     Bench {
         #[command(flatten)]
@@ -83,6 +101,45 @@ pub enum Research {
 impl Research {
     pub fn execute(self, cfg: Config, as_json: bool) -> Result<u8> {
         match self {
+            Self::Doctor {
+                repo,
+                code,
+                home,
+                bench,
+                no_tests,
+                out,
+                json_path,
+            } => {
+                use arteliq::evolve::diagnose;
+                anyhow::ensure!(json_path.is_none() || as_json, "use --out to save a report");
+                let home = home.unwrap_or(cfg.home);
+                anyhow::ensure!(home.is_dir(), "home is not a directory");
+                let suite = bench.as_deref().map(read_json).transpose()?;
+                if let Some(v) = &suite {
+                    integrity::check(v)?
+                }
+                let health = if no_tests {
+                    None
+                } else {
+                    Some(diagnose::health(
+                        code.as_deref().unwrap_or(&repo),
+                        &interrupts()?,
+                    )?)
+                };
+                let report =
+                    diagnose::report(health.as_ref(), diagnose::profile(&home)?, suite.as_ref());
+                if let Some(path) = out.or(json_path) {
+                    write_json(&path, &report)?
+                }
+                if as_json {
+                    print_json(&report)?
+                } else {
+                    print!("{}", diagnose::markdown(&report)?)
+                }
+                if health.is_some_and(|h| h["ok"] != true) {
+                    return Ok(1);
+                }
+            }
             Self::Compare {
                 baseline,
                 candidate,
