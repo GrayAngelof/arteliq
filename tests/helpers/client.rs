@@ -59,6 +59,20 @@ fn main() {
         }
         _ => {}
     }
+    if let Some(home) = env::var_os("CODEX_HOME").map(PathBuf::from).filter(|d| d.join("probe-response").is_file()) {
+        let marker = fs::read_to_string(home.join("probe-response")).unwrap();
+        if sub.first()==Some(&"sandbox") {
+            fs::write(home.join("probe-args"),sub.join("\n")).unwrap();
+            println!("{marker}");
+            if marker=="fail" {std::process::exit(2);}
+        } else {
+            let mut text=String::new();
+            std::io::stdin().read_to_string(&mut text).unwrap();
+            fs::write(home.join("prompt"),text).unwrap();
+            println!("{}",r#"{"type":"turn.failed","error":{"message":"fixture halted after prompt"}} "#);
+        }
+        return;
+    }
     let value = |key: &str| args[1 + args.iter().position(|s| s == key).unwrap()].as_str();
     let scenario = value("--fixture");
     if scenario == "masked" {

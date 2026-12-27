@@ -67,10 +67,13 @@ fn start(cli: Cli) -> Result<u8> {
             let input = serde_json::from_reader(std::io::stdin().lock().take(2_000_000))?;
             agent::hook(&config()?, &root, input)?;
         }
-        Command::Loopback => {
-            agent::loopback()?;
-            println!("loopback-ok");
-        }
+        Command::Loopback => match agent::loopback() {
+            Ok(()) => println!("loopback-ok"),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                println!("loopback-denied")
+            }
+            Err(e) => return Err(e.into()),
+        },
         Command::Core(cmd) => return cmd.execute(config()?, cli.json, cli.config.as_deref()),
     }
     Ok(0)

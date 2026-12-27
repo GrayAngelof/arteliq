@@ -247,3 +247,65 @@ fn app_opens_the_selected_browser_with_a_private_profile_and_no_token() -> Resul
     assert!(!params.contains("token"));
     Ok(())
 }
+
+#[test]
+fn http_worker_probes_only_its_configured_sandbox_and_never_weakens_checks() -> Result<()> {
+    for (role, request, marker, extra, expected) in [
+        (
+            "worker",
+            "Проверь HTTP сервер",
+            "loopback-denied",
+            false,
+            "denied",
+        ),
+        (
+            "worker",
+            "test localhost",
+            "loopback-ok",
+            false,
+            "available",
+        ),
+        ("worker", "test socket", "unrelated", false, "unknown"),
+        ("worker", "test 127.0.0.1", "fail", false, "unknown"),
+        ("worker", "test loopback", "loopback-ok", true, "unknown"),
+        ("worker", "check the README", "loopback-denied", false, ""),
+        ("reviewer", "test HTTP", "loopback-denied", false, ""),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().join("codex");
+        std::fs::create_dir(&home)?;
+        std::fs::write(home.join("probe-response"), marker)?;
+        let cfg=Config::at(dir.path().join("profile"),None)?.override_with(json!({
+           "runtime":"codex","codex":{"binary":provider(),"network":false,"timeout_s":6,"home":home,
+           "extra_args":if extra{vec!["--local-option"]}else{Vec::<&str>::new()}}
+       }));
+        let p = Project::create(&cfg, "private goal", Create::default())?;
+        let mut ctx = Context::new(&p, role, &p.shared, &p.shared, &Stop::default())?;
+        ctx.task = json!({"id":"t","checks":["cargo test required"]});
+        let out = Engine::default().run(Invocation::new(ctx, "work", "exercise", request))?;
+        let prompt =
+            std::fs::read_to_string(home.join("prompt")).unwrap_or_else(|_| panic!("{out:?}"));
+        assert!(prompt.contains(request));
+        let rows = p.log.read(0, 8, &["codex/loopback"])?;
+        assert_eq!(
+            rows.len(),
+            usize::from(!expected.is_empty()),
+            "{request}: {out:?}"
+        );
+        if !expected.is_empty() {
+            assert_eq!(rows[0]["status"], expected);
+        }
+        assert_eq!(
+            prompt.contains("unverified, never passed"),
+            expected == "denied"
+        );
+        let args = home.join("probe-args");
+        assert_eq!(args.exists(), !extra && !expected.is_empty());
+        if args.exists() {
+            let data = std::fs::read_to_string(args)?;
+            assert!(data.contains("sandbox_workspace_write.network_access=false"));
+            assert!(data.ends_with("\n__loopback") && !data.contains(request));
+        }
+    }
+    Ok(())
+}

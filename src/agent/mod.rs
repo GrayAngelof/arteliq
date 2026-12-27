@@ -96,6 +96,17 @@ impl Invocation {
             note.push_str("\nArteliq tools are provided by the MCP server artel. Check its tools if deferred. Use the native client shell only inside your permitted directories. If a tool is unavailable use a listed alternative or report the exact failure. Never retry the same failing command unchanged.");
         }
         note.push_str(&format!("\nWorking directory: {}\nDeliverables directory: {}. Arteliq file tools accept shared/<relative path> there. For shell checks use the absolute deliverables directory.",workspace.display(),ctx.shared.display()));
+        if runtime == "codex"
+            && matches!(
+                ctx.role.as_str(),
+                "worker" | "reviewer" | "planner" | "manager"
+            )
+        {
+            note.push_str("\nFor exact directory checks distinguish read-only sandbox mount points from real files. Report mount-only differences for independent verification. Never ignore real files or weaken checks.");
+        }
+        if ctx.names.iter().any(|n| n == "task_submit") {
+            note.push_str("\nSubmit artifacts as shared/<path> or absolute paths. A shell cd does not change where Arteliq resolves relative paths.");
+        }
         if readonly(&ctx.role) || ctx.grants.write.is_empty() {
             note.push_str("\nRead-only role. Never change deliverables. Use private scratch files only outside deliverables.");
         } else {

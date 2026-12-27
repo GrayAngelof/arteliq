@@ -66,6 +66,54 @@ impl Launch {
         }
         crate::sandbox::mask_fixtures(cfg, cmd)
     }
+    /// Check the worker's actual sandbox using only a fixed local command.
+    /// Probe errors never imply that a capability exists or that a test passed.
+    pub(super) fn network_note(&self, run: &Invocation) -> Result<&'static str> {
+        static HTTP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+            r"(?i)\b(?:https?|localhost|server|socket|loopback|listen|wsgi|asgi)\b|127\.0\.0\.1|сервер|сокет"
+        ).unwrap()
+        });
+        if !self.codex || run.ctx.role != "worker" || !HTTP.is_match(&run.user) {
+            return Ok("");
+        }
+        let status = self.constrained_loopback(run).unwrap_or("unknown");
+        run.ctx.stop.check()?;
+        run.ctx
+            .event("codex/loopback", json!({"runtime":"codex","status":status}))?;
+        Ok(if status == "denied" {
+            "\nLocal loopback sockets are denied in this sandbox. Test handlers in-process where possible. Keep required HTTP checks intact for a separate permitted runner. Report unexecuted HTTP checks as unverified, never passed. Do not change permissions or bypass the sandbox."
+        } else {
+            ""
+        })
+    }
+    fn constrained_loopback(&self, run: &Invocation) -> Result<&'static str> {
+        let cfg = &run.ctx.p.config;
+        let cc = &cfg["codex"];
+        if cc["sandbox"].as_str().unwrap_or("workspace-write") != "workspace-write"
+            || !strings(&cc["extra_args"]).is_empty()
+        {
+            return Ok("unknown");
+        }
+        let tmp = tempfile::tempdir()?;
+        let mut cmd = routing::cli(cfg, "codex", tmp.path())?;
+        cmd.args(["sandbox", "-c", r#"sandbox_mode="workspace-write""#, "-c"])
+            .arg(format!(
+                "sandbox_workspace_write.network_access={}",
+                cc["network"] != false
+            ))
+            .arg("--")
+            .arg(&self.exe)
+            .arg("__loopback");
+        let mut cmd = crate::sandbox::mask_fixtures(cfg, cmd)?;
+        let result =
+            crate::process::capture(&mut cmd, None, Duration::from_secs(5), &run.ctx.stop, 4096)?;
+        Ok(match (result.success(), result.stdout.trim()) {
+            (true, "loopback-ok") => "available",
+            (true, "loopback-denied") => "denied",
+            _ => "unknown",
+        })
+    }
     fn codex_args(
         &self,
         cmd: &mut Command,
@@ -241,7 +289,7 @@ pub fn hook(c: &Config, root: &Path, input: Json) -> Result<()> {
         .context("No command in policy input")?;
     crate::policy::enforce(c, Some(root), command, "claude_code", None)
 }
-pub fn loopback() -> Result<()> {
+pub fn loopback() -> std::io::Result<()> {
     use std::net::{TcpListener, TcpStream};
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let _client = TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(1))?;

@@ -233,7 +233,8 @@ pub(super) fn execute(
     } else {
         None
     };
-    let note = run.instructions(&route.runtime, &launch.cwd);
+    let mut note = run.instructions(&route.runtime, &launch.cwd);
+    note.push_str(launch.network_note(run)?);
     let mut prompt = format!(
         "<role_instructions>\n{}\n{}\n</role_instructions>\n\n{}",
         run.system, note, run.user
