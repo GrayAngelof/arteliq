@@ -131,6 +131,8 @@ pub(super) async fn serve(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
+    let instance = (peer.ip().is_loopback() && req.uri().path() == "/api/version")
+        .then(|| app.instance.clone());
     let mut result = match dispatch(app, peer, req).await {
         Ok(r) => r,
         Err(e) => fail(400, &redact(clip(&format!("{e:#}"), 1400))),
@@ -142,6 +144,9 @@ pub(super) async fn serve(
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
     headers.insert("x-arteliq-version", VERSION.parse().unwrap());
+    if let Some(instance) = instance {
+        headers.insert("x-arteliq-instance", instance.parse().unwrap());
+    }
     result
 }
 async fn dispatch(app: State, peer: SocketAddr, req: Request) -> Result<Response> {

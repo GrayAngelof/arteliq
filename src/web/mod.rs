@@ -15,6 +15,7 @@ use std::{
 };
 
 struct App {
+    instance: String,
     runner: Runner,
     auth: Option<auth::Auth>,
     doctor: crate::doctor::Jobs,
@@ -28,6 +29,9 @@ pub struct Server {
     listener: TcpListener,
     address: SocketAddr,
     pub token: Option<String>,
+}
+pub(crate) fn instance_file(c: &Config, port: u16) -> Result<std::path::PathBuf> {
+    beneath(&c.home, format!(".web-{port}.instance"))
 }
 fn loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
@@ -69,7 +73,12 @@ impl Server {
             .map(|a| a.initialize(false))
             .transpose()?
             .flatten();
+        // This public random identifier coordinates local launchers. It
+        // carries no access rights and reveals neither a directory nor a token.
+        let instance = uid();
+        atomic(&instance_file(&cfg, address.port())?, instance.as_bytes())?;
         let app = Arc::new(App {
+            instance,
             runner: Runner::new(cfg, shutdown),
             doctor: Default::default(),
             installer: Default::default(),

@@ -23,8 +23,15 @@ pub enum Service {
     Other,
 }
 pub fn probe(port: u16) -> Service {
+    probe_server(None, port)
+}
+fn probe_server(profile: Option<&Config>, port: u16) -> Service {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(180)) else {
+    // Windows retries a refused TCP handshake. Only wait for the local
+    // kernel handshake here, not for the HTTP response. Never take the port
+    // ourselves while the child may be about to bind it.
+    let handshake = if cfg!(windows) { 12 } else { 180 };
+    let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(handshake)) else {
         return Service::Free;
     };
     let read = || -> Result<u32> {
@@ -39,6 +46,18 @@ pub fn probe(port: u16) -> Service {
         let mut buf = String::new();
         socket.take(32_768).read_to_string(&mut buf)?;
         let (head, body) = buf.split_once("\r\n\r\n").context("Invalid response")?;
+        if let Some(cfg) = profile {
+            let id = read_limited(&crate::web::instance_file(cfg, port)?, 64)?;
+            ensure!(
+                id.len() == 32
+                    && head
+                        .lines()
+                        .filter_map(|l| l.split_once(':'))
+                        .any(|(k, v)| k.eq_ignore_ascii_case("x-arteliq-instance")
+                            && v.trim().as_bytes() == id),
+                "Different Arteliq profile"
+            );
+        }
         let product = head
             .lines()
             .any(|s| s.to_ascii_lowercase().starts_with("x-arteliq-version:"));
@@ -81,9 +100,11 @@ fn detach(cmd: &mut Command) -> Result<()> {
 pub fn ensure_server(c: &Config, port: u16, config: Option<&Path>) -> Result<bool> {
     ensure!(port != 0, "Specify a TCP port");
     let lock = lock(&c.home.join(format!(".web-{port}.start.lock")))?;
-    match probe(port) {
+    match probe_server(Some(c), port) {
         Service::Dashboard(_) => return Ok(false),
-        Service::Other => bail!("Порт {port} занят другой программой. Укажите другой порт."),
+        Service::Other => bail!(
+            "Порт {port} занят другим профилем Arteliq или другой программой. Укажите другой порт."
+        ),
         Service::Free => {}
     }
     ensure!(
@@ -115,7 +136,7 @@ pub fn ensure_server(c: &Config, port: u16, config: Option<&Path>) -> Result<boo
         if let Some(code) = child.try_wait()? {
             bail!("Панель завершилась ({code}). Журнал — {}", path.display())
         }
-        if let Service::Dashboard(pid) = probe(port)
+        if let Service::Dashboard(pid) = probe_server(Some(c), port)
             && (pid == child.id() || pid == 0)
         {
             drop(lock);

@@ -431,3 +431,24 @@ fn browser_chat_proposals_cannot_be_confirmed_twice() -> Result<()> {
     assert!(history["turns"].as_array().unwrap().len() >= 2);
     Ok(())
 }
+
+#[test]
+fn launcher_reuses_only_the_requested_profile_even_before_remote_login() -> Result<()> {
+    for remote in [false, true] {
+        let d = Dashboard::new(remote)?;
+        let port = url::Url::parse(&d.url)?.port().unwrap();
+        let unexpected = tempfile::tempdir()?;
+        let other = Config::at(unexpected.path().to_path_buf(), None)?;
+        assert!(!arteliq::desktop::ensure_server(&d.cfg, port, None)?);
+        assert!(
+            arteliq::desktop::ensure_server(&other, port, None).is_err(),
+            "wrong profile was opened"
+        );
+        let response = d.get("/api/version").send()?;
+        assert_eq!(response.status().as_u16(), if remote { 401 } else { 200 });
+        let headers = format!("{:?}", response.headers());
+        assert!(!headers.contains(&*d.cfg.home.to_string_lossy()));
+        assert!(!response.text()?.contains(&*d.cfg.home.to_string_lossy()));
+    }
+    Ok(())
+}

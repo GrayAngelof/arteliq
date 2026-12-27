@@ -1,6 +1,6 @@
 //! Optional, explicit per-user login service. No system-wide files or sudo.
 //! Service managers receive absolute executable and profile paths.
-use super::{Service, probe, shortcut};
+use super::{Service, probe, probe_server, shortcut};
 use crate::{Result, config::Config, process, util::*, web::auth::Auth};
 use anyhow::{Context, bail, ensure};
 use std::{
@@ -133,7 +133,7 @@ pub fn register(cfg: &Config, exe: &Path, port: u16, start: bool) -> Result<Path
     };
     if start {
         let deadline = Instant::now() + Duration::from_secs(12);
-        while !matches!(probe(port), Service::Dashboard(_)) {
+        while !matches!(probe_server(Some(cfg), port), Service::Dashboard(_)) {
             ensure!(
                 Instant::now() < deadline,
                 "Service did not become ready. Inspect {}",

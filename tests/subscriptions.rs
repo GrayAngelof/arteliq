@@ -209,3 +209,41 @@ fn subscription_client_receives_exactly_one_line_and_diagnostics_remain_private(
     }
     Ok(())
 }
+
+#[test]
+fn app_opens_the_selected_browser_with_a_private_profile_and_no_token() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("dashboard test");
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
+    let url = format!("http://127.0.0.1:{port}/");
+    let output = Command::new(env!("CARGO_BIN_EXE_arteliq"))
+        .args(["app", "--no-start", "--json", "--port", &port.to_string()])
+        .env("ARTEL_HOME", &home)
+        .env("ARTEL_BROWSER", provider())
+        .env("PATH", "")
+        .output()?;
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(json, json!({"url":url,"started":false}));
+    let file = home.join("launch-args");
+    for _ in 0..100 {
+        if file.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let params = std::fs::read_to_string(file)?;
+    let args = params.lines().collect::<Vec<_>>();
+    assert_eq!(args[0], format!("--app={url}"));
+    assert_eq!(
+        args[1],
+        format!(
+            "--user-data-dir={}",
+            home.canonicalize()?.join("app-profile").display()
+        )
+    );
+    assert!(!params.contains("token"));
+    Ok(())
+}

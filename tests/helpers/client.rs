@@ -9,6 +9,15 @@ fn main() {
     let args = env::args().collect::<Vec<_>>();
     let sub = args.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
     match sub.as_slice() {
+        [url, profile, ..] if url.starts_with("--app=") && profile.starts_with("--user-data-dir=") => {
+            // A mock browser records only parameters from this test's private profile.
+            let root=PathBuf::from(env::var_os("ARTEL_HOME").unwrap());
+            let path=root.join("app-profile");
+            assert!(path.is_dir());
+            fs::write(root.join("launch-args.tmp"),sub.join("\n")).unwrap();
+            fs::rename(root.join("launch-args.tmp"),root.join("launch-args")).unwrap();
+            return;
+        }
         ["--version"] => {
             println!("fixture 1.0");
             return;
