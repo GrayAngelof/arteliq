@@ -12,6 +12,8 @@ from __future__ import annotations
 import io
 import subprocess
 import tarfile
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 EXCLUDES = [".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"]  # tool caches are not work
@@ -29,6 +31,33 @@ def extract_tar(data: bytes, dest) -> bool:
         return True
     except (OSError, tarfile.TarError):
         return False
+
+
+class _WorkspaceAccess:
+    """Within this process, agents may write together, but a rollback guard needs the directory to itself."""
+
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.users: dict[Path, int] = {}  # -1 for a guard, positive for ordinary agents
+
+    @contextmanager
+    def hold(self, directory, exclusive: bool):
+        path = Path(directory).resolve()
+        with self.condition:
+            self.condition.wait_for(lambda: path not in self.users if exclusive else self.users.get(path, 0) >= 0)
+            self.users[path] = -1 if exclusive else self.users.get(path, 0) + 1
+        try:
+            yield
+        finally:
+            with self.condition:
+                if self.users[path] > 1:
+                    self.users[path] -= 1
+                else:
+                    del self.users[path]
+                    self.condition.notify_all()
+
+
+workspace_access = _WorkspaceAccess()
 
 
 class Snapshot:

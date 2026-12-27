@@ -196,6 +196,7 @@ class Manager:
         self.resumed_plan = bool(self.root_id)  # previous workers’ failures and tool counts are not in memory
         self.tool_calls = 0    # worker tool calls over the whole run; with run_failures it defines an "easy" run
         self.snapshots: dict[str, str] = {}  # task id -> tree hash of shared/ before the pending attempt
+        self.unsafe_restores: set[str] = set()  # also cover another worker's edits, unsafe to restore
         self.snapper = Snapshot(project.root / "snapshot.git", project.shared)
         self.last_refine = 0.0
         self.proxy_holds: dict[str, dict] = {}  # task id -> {"n", "since"}: gate results held for a dead loopback proxy
@@ -440,11 +441,6 @@ class Manager:
                 self.board.finish_run(run_id, "error", out.error)
                 return out, ctx
             self.note("worktree", task_id=task["id"], path=str(ctx.deliverables))
-        elif task["id"] not in self.snapshots:  # a pending snapshot predates the first run of this attempt
-            tree = self.snapper.track()
-            if tree:
-                self.snapshots[task["id"]] = tree
-                self.note("snapshot", task_id=task["id"], tree=tree)
         try:
             out = run_agent(self.kernel, self.project, role="worker", system=self._with_instructions(self.worker_system(persona), "worker"),
                            first_user=self.task_card(task), ctx=ctx, max_turns=int(self.b["max_turns_per_run"]),
@@ -1043,6 +1039,10 @@ class Manager:
                     self.note("worktree_discard", task_id=task_id)
             except IsolationError as exc:
                 self.note("worktree_error", task_id=task_id, error=str(exc))
+        elif snapshot and task_id in self.unsafe_restores:
+            self.note("snapshot_preserved", task_id=task_id, tree=snapshot)
+            self.board.comment(task_id, "manager", "Other tasks also worked in shared/. Kept their changes. "
+                               "Redo only this task's part without resetting the directory.")
         elif snapshot and self.snapper.restore(snapshot):
             self.board.comment(task_id, "manager", "manager: restored deliverables to pre-attempt snapshot")
             self.note("snapshot_restore", task_id=task_id, tree=snapshot)
@@ -1416,8 +1416,7 @@ class Manager:
         now = time.time()
         if self._network_tick():
             return
-        self._schedule_workers(now)
-        self._schedule_reviews_and_replans()
+        self._schedule_tasks(now)
         if not self.jobs and self.root_id and self.board.get(self.root_id)["status"] != "done":
             self._schedule_audit(now)
         if (self.failures_since_refine >= REFINE_EVERY_FAILURES and now - self.last_refine > 300):
@@ -1425,30 +1424,75 @@ class Manager:
             self.last_refine = now
             self._bg(self.job_refine)
 
-    def _task_assignee(self, tid):
-        return self.board.get(tid)["assignee"]
+    def _schedule_tasks(self, now):
+        """A judge may restore its entire directory. Never overlap it with another job using that directory."""
+        if "audit" in self.jobs:
+            return
+        if self.iso is not None:
+            self._schedule_workers(now)
+        elif self.jobs:
+            return  # let the current shared batch finish, including collecting its verdict
+        if self._running("replan"):
+            return  # even with worktrees a replan guards shared/, where reviewed branches land
+        self._schedule_reviews()
+        if self._running("review"):
+            return
+        if self._schedule_replan():
+            return
+        if self.iso is None:
+            self._schedule_workers(now)
 
-    def _schedule_workers(self, now):
-        active = [key.partition(":")[2] for key in self.jobs if key.startswith("work:")]
-        busy_workers = set(map(self._task_assignee, active))
-        n_work = len(active)
+    def _schedule_replan(self):
+        for task in self.board.list(status=["blocked"]):
+            if not task["needs_human"]:
+                self._submit(f"replan:{task['id']}", self.job_replan, task)
+                return True
+        return False
+
+    def _running(self, kind):
+        return {key.partition(":")[2] for key in self.jobs if key.startswith(kind + ":")}
+
+    def _claim_workers(self, now):
+        active = self._running("work")
+        busy_workers = {self.board.get(tid)["assignee"] for tid in active}
+        batch = []
         for t in self.board.list(status=["ready"]):
-            if n_work >= int(self.b["max_parallel"]):
+            if len(active) + len(batch) >= int(self.b["max_parallel"]):
                 break
-            if t["backoff_until"] > now or t["assignee"] in busy_workers or t["id"] in active:
+            if t["backoff_until"] > now or t["assignee"] in busy_workers:
+                continue
+            if t["id"] in active:
                 continue
             if self.board.claim(t["id"], t["assignee"]):
-                self._submit(f"work:{t['id']}", self.job_work, self.board.get(t["id"]))
+                batch.append(t["id"])
                 busy_workers.add(t["assignee"])
-                n_work += 1
+        return batch
 
-    def _schedule_reviews_and_replans(self):
+    def _schedule_workers(self, now):
+        batch = self._claim_workers(now)
+        if batch and self.iso is None:
+            self._snapshot_batch(batch)
+        for tid in batch:
+            self._submit(f"work:{tid}", self.job_work, self.board.get(tid))
+
+    def _snapshot_batch(self, batch):
+        """One immutable pre-write baseline for the batch. Never rewind another task's contribution."""
+        self.unsafe_restores.intersection_update(self.snapshots)
+        self.unsafe_restores.update(self.snapshots.keys() - set(batch))
+        if len(batch) > 1:
+            self.unsafe_restores.update(batch)
+        fresh = [tid for tid in batch if tid not in self.snapshots]
+        if fresh and (tree := self.snapper.track()):
+            for tid in fresh:
+                self.snapshots[tid] = tree
+                self.note("snapshot", task_id=tid, tree=tree)
+
+    def _schedule_reviews(self):
         for t in self.board.list(status=["review"]):
             if self.review_retries.get(t["id"], 0) < MAX_REVIEW_FAILURES and f"review:{t['id']}" not in self.jobs:
                 self._submit(f"review:{t['id']}", self.job_review, t)
-        for t in self.board.list(status=["blocked"]):
-            if not t["needs_human"] and f"replan:{t['id']}" not in self.jobs:
-                self._submit(f"replan:{t['id']}", self.job_replan, t)
+                if self.iso is None:
+                    return  # two guards with different snapshots could undo each other's restores
 
     def _schedule_audit(self, now):
         open_work = [t for t in self.board.list(status=["todo", "ready", "running", "review", "blocked"])

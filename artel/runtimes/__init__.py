@@ -118,34 +118,40 @@ def run_agent(kernel, project, *, role: str, **kw):
     return out
 
 
+def _unavailable(project, role, ctx):
+    from ..agent import Outcome
+
+    out = Outcome(status="error", error=NO_EXECUTOR)
+    out.cost_usd = 0.0
+    project.log.append("llm/error", actor=role, task_id=(getattr(ctx, "task", None) or {}).get("id"),
+                       error=NO_EXECUTOR)
+    return out
+
+
 def _run_agent(kernel, project, *, role: str, **kw):
     name = runtime_for(kernel.config, role)
     if name == "none":
-        from ..agent import Outcome
-
-        out = Outcome(status="error", error=NO_EXECUTOR)
-        out.cost_usd = 0.0
-        project.log.append("llm/error", actor=role, task_id=((kw.get("ctx") and kw["ctx"].task) or {}).get("id"),
-                           error=NO_EXECUTOR)
-        return out
+        return _unavailable(project, role, kw.get("ctx"))
     fn = kernel.get(f"runtime:{name}")
     if fn is None and ":" in name:
         base, variant = name.split(":", 1)
         fn = kernel.get(f"runtime:{base}")
         if fn is not None:
-            with judge_guard(project, role, kw.get("ctx"), name):
-                out = fn(kernel, project, role=role, variant=variant, **kw)
-            _note_limit(name, out, project)
-            return out
+            return _invoke(fn, kernel, project, name, role, variant=variant, **kw)
     if fn is None:
-        raise RuntimeError(f"no runtime plugin registered as {name!r}; loaded: "
-                           f"{sorted(k[8:] for k in kernel.services if k.startswith('runtime:'))}")
+        raise _missing_runtime(kernel, name)
+    if kernel.hooks.get("before_agent_start") or kernel.hooks.get("agent_end"):
+        return _observed(fn, kernel, project, name, role, **kw)
+    return _invoke(fn, kernel, project, name, role, **kw)
+
+
+def _missing_runtime(kernel, name):
+    loaded = sorted(k[8:] for k in kernel.services if k.startswith("runtime:"))
+    return RuntimeError(f"no runtime plugin registered as {name!r}; loaded: {loaded}")
+
+
+def _observed(fn, kernel, project, name, role, **kw):
     hooks = kernel.hooks
-    if not (hooks.get("before_agent_start") or hooks.get("agent_end")):  # fast path: no lifecycle observers
-        with judge_guard(project, role, kw.get("ctx"), name):
-            out = fn(kernel, project, role=role, **kw)
-        _note_limit(name, out, project)
-        return out
     ctx = kw.get("ctx")
     info = {"project": project, "role": role, "purpose": kw.get("purpose"), "task": getattr(ctx, "task", None),
             "persona": kw.get("persona")}
@@ -157,10 +163,19 @@ def _run_agent(kernel, project, *, role: str, **kw):
         kw["system"], kw["first_user"] = agent["system"], agent["first_user"]
         if agent["tool_names"] is not None or kw.get("tool_names") is not None:
             kw["tool_names"] = agent["tool_names"]
-    with judge_guard(project, role, ctx, name):
-        out = fn(kernel, project, role=role, **kw)
-    _note_limit(name, out, project)
+    out = _invoke(fn, kernel, project, name, role, **kw)
     kernel.emit("agent_end", outcome=out, **info)
+    return out
+
+
+def _invoke(fn, kernel, project, name, role, **kw):
+    with judge_guard(project, role, kw.get("ctx"), name) as changes:
+        out = fn(kernel, project, role=role, **kw)
+    if changes and getattr(out, "terminal", None):
+        # The verdict may describe the modified files, not the restored submission. Keep its usage.
+        out.status, out.terminal = "error", None
+        out.error = "Files changed during read-only verification. Discarded the decision."
+    _note_limit(name, out, project)
     return out
 
 
@@ -174,33 +189,52 @@ def judge_guard(project, role: str, ctx, runtime: str):
 
     shared = getattr(ctx, "shared_dir", None) or getattr(project, "shared", None)
     judge = role in READONLY_ROLES or (ctx is not None and not ctx.grants()["write"])
-    if not judge or shared is None or not Path(shared).is_dir():
+    if shared is None or not Path(shared).is_dir():
         yield
         return
+    from ..snapshot import workspace_access
+
+    # Also cover background agents, plugins and separate Project objects using the same working directory.
+    with workspace_access.hold(shared, exclusive=judge):
+        if not judge:
+            yield
+            return
+        with _watch_judge(project, shared, ctx, role, runtime) as changes:
+            yield changes
+
+
+@contextmanager
+def _watch_judge(project, shared, ctx, role, runtime):
     from ..snapshot import Snapshot
 
     guard = Snapshot(Path(project.root) / ".cc" / f"guard-{uuid.uuid4().hex[:8]}.git", shared, ignores=False)
     tree = guard.track()
     policy_file = Path(project.root) / "policy.yaml"
     policy_before = policy_file.read_bytes() if policy_file.is_file() else None
+    changed: list[str] = []
     try:
-        yield
+        yield changed
     finally:
-        changed = guard.diff_files(tree) if tree else None
-        if changed:
-            guard.restore(tree)
-        now = policy_file.read_bytes() if policy_file.is_file() else None
-        if now != policy_before:
-            changed = [*(changed or []), "../policy.yaml"]
-            if policy_before is None:
-                policy_file.unlink(missing_ok=True)
-            else:
-                policy_file.write_bytes(policy_before)
+        if tree:
+            changed.extend(guard.diff_files(tree) or [])
+        restored = not changed or guard.restore(tree)
+        if _restore_policy(policy_file, policy_before):
+            changed.append("../policy.yaml")
         if changed:
             project.log.append("agent/readonly_violation", actor=role, role=role, runtime=runtime,
                                task_id=((getattr(ctx, "task", None) or {}).get("id")), files=changed[:50],
-                               note="a judge changed what it judges; restored")
+                               restored=restored, note="Files changed during read-only verification")
         shutil.rmtree(guard.git_dir, ignore_errors=True)
+
+
+def _restore_policy(path, before):
+    if (path.read_bytes() if path.is_file() else None) == before:
+        return False
+    if before is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_bytes(before)
+    return True
 
 
 def _note_limit(name: str, out, project) -> None:

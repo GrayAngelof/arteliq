@@ -26,7 +26,6 @@
  "artel/roadmap.py": 5,
  "artel/roadmap_html.py": 2,
  "artel/routing.py": 3,
- "artel/runtimes/__init__.py": 1,
  "artel/runtimes/mcp_client.py": 10,
  "artel/runtimes/mcp_proxy.py": 1,
  "artel/skills.py": 4,
