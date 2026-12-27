@@ -81,11 +81,15 @@ def sandbox_key(cc: dict) -> tuple:
             cc.get("network", True), cc.get("sandbox_fallback", True))
 
 
-def _sandbox_command(binary, command, network, env, timeout):
+def _sandbox_command(binary, command, network, env, timeout, *, script: str | None = None):
     cfg = ["-c", 'sandbox_mode="workspace-write"']
     if network:
         cfg += ["-c", "sandbox_workspace_write.network_access=true"]
     with tempfile.TemporaryDirectory() as tmp:
+        if script is not None:
+            # Windows npm shims run through cmd.exe, which splits multiline -c arguments.
+            Path(tmp, "probe.py").write_text(script, encoding="utf-8")
+            command = [*command, "probe.py"]
         return subprocess.run([binary, "sandbox", *cfg, "--", *command], cwd=tmp, capture_output=True,
                               text=True, timeout=timeout, env=env, encoding="utf-8", errors="replace")
 
@@ -114,8 +118,8 @@ def loopback_capability(cc: dict, config: dict) -> str:
     if not binary:
         return "unknown"
     try:
-        result = _sandbox_command(binary, [sys.executable, "-I", "-S", "-c", _LOOPBACK],
-                                  cc.get("network", True), codex_env(cc, config), 5)
+        result = _sandbox_command(binary, [sys.executable, "-I", "-S"],
+                                  cc.get("network", True), codex_env(cc, config), 5, script=_LOOPBACK)
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     if result.returncode:

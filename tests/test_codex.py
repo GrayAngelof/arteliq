@@ -479,6 +479,26 @@ def test_loopback_probe_inside_fake_sandbox(env):
     assert codex.loopback_capability(cc, cfg) == "available"
 
 
+def test_loopback_command_fits_a_windows_shim_and_cleans_up(monkeypatch):
+    from artel.adapters.agent import codex_support
+
+    directories = []
+
+    def run(args, **kwargs):
+        directory = Path(kwargs["cwd"])
+        directories.append(directory)
+        assert args[args.index("--") + 1:] == [sys.executable, "-I", "-S", "probe.py"]
+        assert not any("\n" in arg or "\r" in arg for arg in args)
+        assert (directory / "probe.py").read_text(encoding="utf-8") == codex_support._LOOPBACK
+        raise subprocess.TimeoutExpired("sandbox", 5)
+
+    monkeypatch.setattr(codex_support.subprocess, "run", run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        codex_support._sandbox_command("codex.cmd", [sys.executable, "-I", "-S"], False, {}, 5,
+                                       script=codex_support._LOOPBACK)
+    assert len(directories) == 1 and not directories[0].exists()
+
+
 @pytest.mark.parametrize("marker,want", [("loopback-denied", "denied"), ("unrelated", "unknown"),
                                           ("loopback-ok", "available")])
 def test_probe_never_enables_network_or_rewrites_checks(env, monkeypatch, marker, want):
@@ -488,7 +508,8 @@ def test_probe_never_enables_network_or_rewrites_checks(env, monkeypatch, marker
     cfg["codex"]["network"] = False
     calls = []
 
-    def probe(binary, command, network, env, timeout):
+    def probe(binary, command, network, env, timeout, *, script):
+        assert command == [sys.executable, "-I", "-S"] and script == codex_support._LOOPBACK
         calls.append((command, network, timeout))
         return subprocess.CompletedProcess([], 0, marker)
 
@@ -514,7 +535,7 @@ def test_probe_timeout_is_inconclusive(env, monkeypatch):
 
     cfg, _, _ = env
 
-    def timeout(*args):
+    def timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired("probe", 5)
 
     monkeypatch.setattr(codex_support, "_sandbox_command", timeout)
