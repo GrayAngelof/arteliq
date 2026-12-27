@@ -137,7 +137,7 @@ pub fn measure(events: &[Json], tasks: &[Json], meta: &Json) -> Json {
         "expensive_token_share":share("tokens"),"expensive_call_share":share("calls"),"tokens_total":tokens,"cached_tokens":cached,
         "usage_missing_runs":missing,"tokens_incomplete":missing>0,"token_note":TOKEN_NOTE,"tasks_done":done,"tokens_per_accepted":per(tokens,done),
         "success_rate":ratio(done,closed),"steps":steps,"owner_asks":asks,"owner_interventions":interventions,
-        "autonomy_share":(steps>0).then(||round(1.-asks as f64/steps as f64,3)),"tokens_by_runtime":by_runtime,"cost_usd":meta["usage"]["cost_usd"],
+        "autonomy_share":(steps>0).then(||round(1.-asks as f64/steps as f64,3)),"tokens_by_runtime":by_runtime,"cost_usd":if by_runtime.contains_key("codex") && meta["usage"]["cost_usd"].as_f64().is_none_or(|v|v==0.){Json::Null}else{meta["usage"]["cost_usd"].clone()},
         "cost_note":verified.then_some("includes verification"),"decision_log_coverage":null,"verdict":verdict})
 }
 pub fn check(m: &Json, thresholds: &Json) -> Json {

@@ -54,6 +54,32 @@ fn main() -> Result<()> {
                 );
             }
         }
+        if expected[id]["stats"].is_object() {
+            let stats = arteliq::analytics::stats(&p, false)?;
+            let want = &expected[id]["stats"];
+            for (name, value) in want.as_object().unwrap() {
+                if name == "updated_at" {
+                    ensure!(
+                        (stats[name].as_f64().unwrap_or_default()
+                            - value.as_f64().unwrap_or_default())
+                        .abs()
+                            < 0.00001,
+                        "Timestamp mismatch"
+                    );
+                } else {
+                    ensure!(
+                        &stats[name] == value,
+                        "Mismatch in stats.{name} for project #{}",
+                        totals[0] + 1
+                    );
+                }
+            }
+            ensure!(
+                arteliq::analytics::timelines(&log) == expected[id]["timelines"],
+                "Timeline mismatch for project #{}",
+                totals[0] + 1
+            );
+        }
         totals[0] += 1;
         totals[1] += array(&board["tasks"]).len();
         totals[2] += log.len();

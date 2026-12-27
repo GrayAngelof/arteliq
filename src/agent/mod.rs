@@ -339,7 +339,7 @@ impl Engine {
         }
         run.ctx.event("agent/end",json!({"purpose":run.purpose,"status":out.status,"runtime":out.runtime,"model":out.model,
             "provider":r.provider,"tier":out.tier,"turns":out.turns,"tool_calls":out.tool_calls,"usage":out.usage,"usage_missing":out.usage_missing,
-            "terminal":out.name(),"error":out.error,"cost_usd":out.usage.cost_usd,"usd_known":r.runtime=="claude_code"&&!out.usage_missing,
+            "terminal":out.name(),"error":out.error,"cost_usd":out.usage.cost_usd,"usd_known":r.runtime=="claude_code"&&!out.usage_missing&&out.usage.cost_usd>0.,
             "synthetic":r.provider=="scripted","duration_s":start.elapsed().as_secs_f64()}))?;
         Ok(out)
     }

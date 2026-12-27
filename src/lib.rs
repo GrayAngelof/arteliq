@@ -9,6 +9,7 @@ pub type Result<T, E = anyhow::Error> = std::result::Result<T, E>;
 pub mod acceptance;
 pub mod adaptive;
 pub mod agent;
+pub mod analytics;
 pub mod board;
 pub mod budget;
 pub mod checks;
