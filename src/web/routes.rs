@@ -53,6 +53,7 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
         ["api", "version"] => Ok(ok(
             json!({"name":"arteliq","version":VERSION,"pid":std::process::id(),"remote":remote}),
         )),
+        ["api", "telegram"] => Ok(ok(crate::telegram::status(&cfg)?)),
         ["api", "chat", "history"] => Ok(ok(
             json!({"turns":crate::chat::history(&cfg,"dashboard")?,"suggestions":crate::chat::SUGGESTIONS}),
         )),
@@ -186,6 +187,12 @@ pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
     let data = &r.body;
     let cfg = runner.config();
     match path {
+        ["api", "telegram", "pair"] => {
+            if !crate::telegram::configured() {
+                return Ok(fail(400, "ARTEL_TELEGRAM_TOKEN не задан"));
+            }
+            Ok(ok(json!({"code":crate::telegram::new_code(&cfg)?})))
+        }
         ["api", "chat"] | ["api", "chat", "confirm"] => {
             let session = if app.auth.is_some() {
                 sha(r.sid())

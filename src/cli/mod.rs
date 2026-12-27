@@ -57,6 +57,11 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    /// Pair the owner's Telegram account or run a standalone bot.
+    Telegram {
+        #[arg(default_value="run",value_parser=["run","pair"])]
+        action: String,
+    },
     /// Start a project result, check its status, stop it or open its folder.
     Result {
         #[arg(value_parser=["run","open","status","stop"])]
@@ -353,6 +358,23 @@ fn metrics(p: &Project, target: Option<&str>, as_json: bool) -> Result<()> {
 impl Core {
     pub fn execute(self, cfg: Config, as_json: bool) -> Result<u8> {
         match self {
+            Self::Telegram { action } => {
+                if action == "pair" {
+                    let code = arteliq::telegram::new_code(&cfg)?;
+                    if as_json {
+                        print_json(&json!({"code":code,"expires_in":900}))?
+                    } else {
+                        println!(
+                            "В личном чате с ботом отправьте /pair {code}. Код действует 15 минут."
+                        )
+                    }
+                } else {
+                    let r = arteliq::runner::Runner::new(cfg, interrupts()?);
+                    let result = arteliq::telegram::run(r.clone());
+                    r.close();
+                    result?;
+                }
+            }
             Self::Result { action, project } => {
                 use arteliq::result_run as preview;
                 let p = Project::open(&cfg, &project)?;

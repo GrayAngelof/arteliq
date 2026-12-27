@@ -38,6 +38,7 @@ pub mod routing;
 pub mod runner;
 pub mod sandbox;
 pub mod skills;
+pub mod telegram;
 #[cfg(test)]
 pub mod testutil;
 pub mod timezone;

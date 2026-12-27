@@ -95,6 +95,7 @@ impl Server {
             .thread_name("arteliq-http")
             .build()?;
         let runner = self.app.runner.clone();
+        crate::telegram::background(&runner);
         let stop = runner.shutdown.clone();
         let app = self.app.clone();
         let router = Router::new().fallback(http::serve).with_state(self.app);
