@@ -57,6 +57,18 @@ impl Options {
 }
 #[derive(Subcommand)]
 pub enum Core {
+    /// Connect agent clients, select models or route specific roles.
+    Providers {
+        #[arg(default_value="status",value_parser=["status","use","model","models","login","logout","disable","enable","unlimit"])]
+        action: String,
+        #[arg(default_value = "codex")]
+        name: String,
+        value: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+    },
     /// Serve the embedded dashboard, or manage its remote access token.
     Web {
         #[arg(value_parser=["token"])]
@@ -311,6 +323,23 @@ fn metrics(p: &Project, target: Option<&str>, as_json: bool) -> Result<()> {
 impl Core {
     pub fn execute(self, cfg: Config, as_json: bool) -> Result<u8> {
         match self {
+            Self::Providers {
+                action,
+                name,
+                value,
+                role,
+                effort,
+            } => {
+                return providers(
+                    &cfg,
+                    &action,
+                    &name,
+                    value.as_deref(),
+                    role.as_deref(),
+                    effort.as_deref(),
+                    as_json,
+                );
+            }
             Self::Web {
                 action,
                 new,
@@ -567,4 +596,167 @@ impl Core {
         }
         Ok(0)
     }
+}
+
+fn providers(
+    cfg: &Config,
+    action: &str,
+    name: &str,
+    value: Option<&str>,
+    role: Option<&str>,
+    effort: Option<&str>,
+    as_json: bool,
+) -> Result<u8> {
+    use anyhow::ensure;
+    use arteliq::{providers as prov, routing, timezone};
+    let rt = if name == "claude" {
+        "claude_code"
+    } else {
+        name
+    };
+    let mut out = match action {
+        "login" => {
+            let status = prov::login_command(cfg, rt)?.status()?;
+            return Ok(if status.success() { 0 } else { 1 });
+        }
+        "logout" => prov::logout(cfg, rt)?,
+        "unlimit" => {
+            routing::clear(cfg, Some(rt))?;
+            json!({"ok":true,"limited":routing::limits(cfg)})
+        }
+        "models" => {
+            let models = routing::catalog(cfg, rt);
+            if as_json {
+                print_json(&models)?
+            } else {
+                for m in array(&models) {
+                    println!(
+                        "{} {:<27} {:<32} {}",
+                        if m["id"] == cfg[rt]["model"] {
+                            "*"
+                        } else {
+                            " "
+                        },
+                        string(&m["id"]),
+                        string(&m["name"]),
+                        strings(&m["efforts"]).join(", ")
+                    );
+                }
+                if array(&models).is_empty() {
+                    println!("Каталог моделей недоступен.");
+                }
+            }
+            return Ok(u8::from(array(&models).is_empty()));
+        }
+        "status" => prov::overview(cfg),
+        _ => {
+            let mut data = json!({});
+            match action {
+                "model" => {
+                    ensure!(matches!(rt, "claude_code" | "codex"), "Unknown client");
+                    if value.is_some() || effort.is_none() {
+                        data["models"][rt] = json!(value.unwrap_or_default());
+                    }
+                    if let Some(s) = effort {
+                        data["efforts"][rt] = json!(s);
+                    }
+                }
+                "use" => {
+                    if let Some(role) = role {
+                        ensure!(routing::ROLES.contains(&role), "Unknown role");
+                        let mut map = cfg["runtime_by_role"].clone();
+                        if rt == "default" {
+                            map.as_object_mut()
+                                .context("Invalid runtime overrides")?
+                                .remove(role);
+                        } else {
+                            map[role] = json!(rt);
+                        }
+                        data["runtime_by_role"] = map;
+                    } else {
+                        data["runtime"] = json!(rt);
+                    }
+                }
+                "enable" | "disable" => {
+                    ensure!(routing::ORDER.contains(&rt), "Unknown runtime");
+                    let mut disabled = strings(&cfg["disabled_runtimes"]);
+                    disabled.retain(|s| s != rt);
+                    if action == "disable" {
+                        disabled.push(rt.into());
+                    }
+                    data["disabled_runtimes"] = json!(disabled);
+                }
+                _ => unreachable!(),
+            }
+            let c = cfg.save(prov::route_patch(cfg, &data)?)?;
+            prov::routing(&c)
+        }
+    };
+    if !as_json && action == "status" {
+        println!(
+            "Arteliq {}   ·   {}",
+            arteliq::VERSION,
+            string(&out["timezone"]["effective"])
+        );
+        for (key, label) in [("codex", "Codex"), ("claude_code", "Claude Code")] {
+            let s = &out[key];
+            println!(
+                "{label:<17} {:<35} {}",
+                string(&s["detail"]),
+                string(&s["version"])
+            );
+        }
+        for key in array(&out["keys"]) {
+            println!(
+                "{:<17} {:<35} {}",
+                string(&key["label"]),
+                if flag(&key["set"]) {
+                    "задан"
+                } else {
+                    "не задан"
+                },
+                string(&key["env"])
+            );
+        }
+        println!("Изоляция         {}", string(&out["sandbox"]["message"]));
+        println!("Эмбеддинги       {}", string(&out["embeddings"]["active"]));
+        out = out["routing"].clone();
+    }
+    let code = u8::from(out["ok"] == false);
+    if as_json || !out["runtime"].is_string() {
+        print_json(&out)?
+    } else {
+        println!(
+            "Исполнитель      {}   (auto → {})",
+            string(&out["runtime"]),
+            string(&out["auto_resolves_to"])
+        );
+        for rt in ["claude_code", "codex"] {
+            println!(
+                "{rt:<17} {}  {}",
+                string(&out["models"][rt]),
+                string(&out["efforts"][rt])
+            );
+        }
+        if let Some(map) = out["runtime_by_role"].as_object() {
+            for (role, rt) in map {
+                println!("{role:<17} {}", string(rt));
+            }
+        }
+        if let Some(map) = out["limited"].as_object() {
+            for (rt, time) in map {
+                println!(
+                    "Лимит {rt} до {}",
+                    timezone::fmt(cfg, time.as_f64().unwrap_or_default(), "%Y-%m-%d %H:%M %Z")
+                );
+            }
+        }
+        if !array(&out["disabled_runtimes"]).is_empty() {
+            println!(
+                "Отключены        {}",
+                strings(&out["disabled_runtimes"]).join(", ")
+            );
+        }
+    }
+    Ok(code)
 }

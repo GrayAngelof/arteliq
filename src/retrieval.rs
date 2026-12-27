@@ -74,6 +74,18 @@ fn scores(q: &HashSet<String>, docs: &[&Document]) -> Vec<f64> {
         })
         .collect()
 }
+pub fn rank_text(
+    c: &Config,
+    query: &str,
+    docs: &[&str],
+    top: usize,
+) -> Vec<(usize, f64, &'static str)> {
+    let rows = docs
+        .iter()
+        .map(|s| Document::new((*s).to_owned(), "", 0, 0))
+        .collect::<Vec<_>>();
+    rank(c, query, &rows.iter().collect::<Vec<_>>(), "", top)
+}
 fn rank(
     c: &Config,
     query: &str,

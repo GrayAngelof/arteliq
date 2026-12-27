@@ -17,6 +17,8 @@ use std::{
 struct App {
     runner: Runner,
     auth: Option<auth::Auth>,
+    codex: crate::providers::Login,
+    claude: crate::providers::Login,
 }
 type State = Arc<App>;
 pub struct Server {
@@ -67,6 +69,8 @@ impl Server {
             .flatten();
         let app = Arc::new(App {
             runner: Runner::new(cfg, shutdown),
+            codex: Default::default(),
+            claude: Default::default(),
             auth,
         });
         Ok(Self {
@@ -88,6 +92,7 @@ impl Server {
             .build()?;
         let runner = self.app.runner.clone();
         let stop = runner.shutdown.clone();
+        let app = self.app.clone();
         let router = Router::new().fallback(http::serve).with_state(self.app);
         let result = runtime.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(self.listener)?;
@@ -102,6 +107,8 @@ impl Server {
             })
             .await
         });
+        app.codex.cancel();
+        app.claude.cancel();
         runner.close();
         runtime.shutdown_timeout(Duration::from_secs(5));
         result?;

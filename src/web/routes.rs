@@ -59,6 +59,20 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
                 json!({"runtime":routing::detect(&cfg),"unisolated":!flag(&state["active"]),"version":VERSION,"sandbox":state}),
             ))
         }
+        ["api", "providers"] => {
+            let mut data = crate::providers::overview(&cfg);
+            merge(
+                &mut data,
+                json!({"codex_login":app.codex.state(),"claude_login":app.claude.state()}),
+            );
+            Ok(ok(data))
+        }
+        ["api", "providers", "models"] => {
+            Ok(ok(json!({"models":routing::catalog(&cfg,r.q("runtime"))})))
+        }
+        ["api", "providers", "codex", "login"] => Ok(ok(app.codex.state())),
+        ["api", "providers", "claude", "login"] => Ok(ok(app.claude.state())),
+        ["api", "timezone"] => Ok(ok(crate::timezone::info(&cfg))),
         ["api", "registry"] => Ok(Response::builder()
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(include_str!("../../data/harnesses.json")))?),
@@ -158,7 +172,38 @@ pub(super) fn get(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
 pub(super) fn post(app: &State, r: &Http, path: &[&str]) -> Result<Response> {
     let runner = &app.runner;
     let data = &r.body;
+    let cfg = runner.config();
     match path {
+        ["api", "providers", "routing"] => {
+            let c = runner.save(crate::providers::route_patch(&cfg, data)?)?;
+            routing::invalidate();
+            Ok(ok(crate::providers::routing(&c)))
+        }
+        ["api", "providers", "timezone"] => {
+            let c = runner.save(crate::timezone::patch(&data["timezone"])?)?;
+            Ok(ok(crate::timezone::info(&c)))
+        }
+        ["api", "providers", "embeddings"] => {
+            let c = runner.save(crate::providers::embedding_patch(data)?)?;
+            crate::embeddings::reset();
+            Ok(ok(crate::embeddings::status(&c)))
+        }
+        ["api", "providers", "embeddings", "test"] => Ok(ok(crate::providers::test_search(&cfg))),
+        ["api", "providers", "unlimit", rt] => {
+            routing::clear(&cfg, Some(rt))?;
+            Ok(ok(json!({"ok":true})))
+        }
+        ["api", "providers", "codex", "login"] => Ok(ok(app.codex.start(&cfg, "codex")?)),
+        ["api", "providers", "claude", "login"] => Ok(ok(app.claude.start(&cfg, "claude_code")?)),
+        ["api", "providers", "claude", "code"] => {
+            Ok(ok(app.claude.submit(string(&data["code"]))?))
+        }
+        ["api", "providers", "codex", "cancel"] => Ok(ok(app.codex.cancel())),
+        ["api", "providers", "claude", "cancel"] => Ok(ok(app.claude.cancel())),
+        ["api", "providers", "codex", "logout"] => Ok(ok(crate::providers::logout(&cfg, "codex")?)),
+        ["api", "providers", "claude", "logout"] => {
+            Ok(ok(crate::providers::logout(&cfg, "claude_code")?))
+        }
         ["api", "projects"] => {
             let goal = string(&data["goal"]).trim();
             if goal.is_empty() {

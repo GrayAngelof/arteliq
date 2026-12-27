@@ -24,6 +24,7 @@ pub mod policy;
 pub mod process;
 pub mod project;
 pub mod prompts;
+pub mod providers;
 pub mod refine;
 pub mod retrieval;
 pub mod routing;
@@ -32,6 +33,7 @@ pub mod sandbox;
 pub mod skills;
 #[cfg(test)]
 pub mod testutil;
+pub mod timezone;
 pub mod tools;
 pub mod web;
 pub mod workspace;

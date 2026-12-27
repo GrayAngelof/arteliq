@@ -1,5 +1,6 @@
 use crate::{Json, Result, util::*};
 use anyhow::{Context, ensure};
+use serde_json::json;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -87,6 +88,43 @@ impl Config {
             .unwrap_or(8765)
     }
 }
+/// Write only the requested home settings. Session-only overrides and defaults
+/// are not copied into the owner's file. Role overrides are a replacement map.
+pub fn apply(data: &mut Json, patch: &Json) {
+    if patch.get("runtime_by_role").is_some()
+        && let Some(m) = data.as_object_mut()
+    {
+        m.remove("runtime_by_role");
+    }
+    merge(data, patch.clone());
+    if patch["ui"].get("timezone").is_some_and(Json::is_null)
+        && let Some(ui) = data["ui"].as_object_mut()
+    {
+        ui.remove("timezone");
+    }
+}
+impl Config {
+    pub fn save(&self, patch: Json) -> Result<Self> {
+        ensure!(patch.is_object(), "Invalid configuration patch");
+        let _guard = lock(&self.home.join(".settings.lock"))?;
+        let file = beneath(&self.home, "artel.yaml")?;
+        let mut current: Json = if file.is_file() {
+            serde_yaml_ng::from_slice(&std::fs::read(&file)?)?
+        } else {
+            json!({})
+        };
+        if current.is_null() {
+            current = json!({});
+        }
+        ensure!(current.is_object(), "Invalid artel.yaml");
+        apply(&mut current, &patch);
+        atomic(&file, serde_yaml_ng::to_string(&current)?)?;
+        let mut next = self.clone();
+        apply(Arc::make_mut(&mut next.data), &patch);
+        Ok(next)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -274,7 +274,30 @@ pub fn cli_status(c: &Config, rt: &str, refresh: bool) -> Json {
 }
 pub fn catalog(c: &Config, rt: &str) -> Json {
     if rt == "claude_code" {
-        return json!([{"id":"sonnet","name":"Sonnet"},{"id":"opus","name":"Opus"},{"id":"haiku","name":"Haiku"}]);
+        return cached(c, rt, "models", 600, || {
+            let help = probe(c, rt, &["--help"]).unwrap_or_default();
+            let model = help
+                .split_once("--model <model>")
+                .map(|v| v.1)
+                .unwrap_or("")
+                .lines()
+                .take_while(|s| !s.trim_start().starts_with('-'))
+                .take(6)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let re = Regex::new("'([a-z][a-z0-9.-]*)'").unwrap();
+            let mut names = vec![];
+            for id in re
+                .captures_iter(&model)
+                .map(|c| c[1].to_string())
+                .chain(["sonnet", "opus", "haiku"].map(str::to_string))
+            {
+                if !names.contains(&id) {
+                    names.push(id);
+                }
+            }
+            json!(names.into_iter().map(|id|json!({"name":format!("{}{}",&id[..1].to_ascii_uppercase(),&id[1..]),"id":id})).collect::<Vec<_>>())
+        });
     }
     if rt != "codex" {
         return json!([]);

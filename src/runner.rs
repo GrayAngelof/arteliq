@@ -59,6 +59,11 @@ impl Runner {
         let mut current = self.config.write().unwrap_or_else(|e| e.into_inner());
         *current = current.override_with(patch);
     }
+    pub fn save(&self, patch: Json) -> Result<Config> {
+        let mut current = self.config.write().unwrap_or_else(|e| e.into_inner());
+        *current = current.save(patch)?;
+        Ok(current.clone())
+    }
     pub fn active(&self) -> HashSet<String> {
         self.jobs
             .active
